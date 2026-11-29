@@ -7526,6 +7526,43 @@ describe Addressable::URI, "when normalizing a multibyte string" do
   end
 end
 
+describe Addressable::URI, "when normalizing an ASCII string without percent" do
+  it "should only encode it" do
+    expect(Addressable::URI.normalize_component("a b/c?d=e&f")).to eq(
+      "a%20b/c?d=e&f"
+    )
+    expect(Addressable::URI.normalize_component("x y", /[^a-z]/)).to eq(
+      "x%20y"
+    )
+  end
+
+  it "should encode it when characters are left encoded" do
+    expect(Addressable::URI.normalize_component("a/b", "a-z", "%")).to eq(
+      "a%2Fb"
+    )
+    expect(Addressable::URI.normalize_component(
+      "one two/three&four", "0-9a-zA-Z &/", "/"
+    )).to eq("one two/three&four")
+  end
+
+  it "should return a new UTF-8 string" do
+    component = "a b".encode(Encoding::US_ASCII).freeze
+    normalized = Addressable::URI.normalize_component(component)
+    expect(normalized).to eq("a%20b")
+    expect(normalized.encoding).to eq(Encoding::UTF_8)
+    expect(normalized).not_to be_frozen
+    expect(component.encoding).to eq(Encoding::US_ASCII)
+  end
+
+  it "should return a UTF-8 string for a binary string" do
+    component = "a b".b
+    normalized = Addressable::URI.normalize_component(component)
+    expect(normalized).to eq("a%20b")
+    expect(normalized.encoding).to eq(Encoding::UTF_8)
+    expect(component.encoding).to eq(Encoding::BINARY)
+  end
+end
+
 describe Addressable::URI, "when normalizing a string but leaving some characters encoded" do
   it "should result in correct percent encoded sequence" do
     expect(Addressable::URI.normalize_component("%58X%59Y%5AZ", "0-9a-zXY", "Y")).to eq(
