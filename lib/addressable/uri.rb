@@ -67,6 +67,10 @@ module Addressable
       # literal and the port.
       REG_NAME = /[^#{CharacterClasses::UNRESERVED + CharacterClasses::SUB_DELIMS}]/
       UNRESERVED = /[^#{CharacterClasses::UNRESERVED}]/
+      # RFC 3986 userinfo is unreserved, pct-encoded, sub-delims, and ":".
+      # ":" still separates the user from the password, and "@" still ends
+      # the userinfo, so those stay encoded. Sub-delims do not.
+      USERINFO = /[^#{CharacterClasses::UNRESERVED + CharacterClasses::SUB_DELIMS}]/
       PCHAR = /[^#{CharacterClasses::PCHAR}]/
       SCHEME = /[^#{CharacterClasses::SCHEME}]/
       FRAGMENT = /[^#{CharacterClasses::FRAGMENT}]/
@@ -1054,7 +1058,7 @@ module Addressable
         else
           Addressable::URI.normalize_component(
             self.user.strip,
-            Addressable::URI::NormalizeCharacterClasses::UNRESERVED
+            Addressable::URI::NormalizeCharacterClasses::USERINFO
           )
         end
       end
@@ -1110,7 +1114,7 @@ module Addressable
         else
           Addressable::URI.normalize_component(
             self.password.strip,
-            Addressable::URI::NormalizeCharacterClasses::UNRESERVED
+            Addressable::URI::NormalizeCharacterClasses::USERINFO
           )
         end
       end

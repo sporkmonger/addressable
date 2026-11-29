@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `Addressable::URI#normalized_user` and `#normalized_password` leave RFC 3986 sub-delimiters (`!`, `$`, `&`, `'`, `(`, `)`, `*`, `+`, `,`, `;`, `=`) unencoded. `@` and `:` stay encoded ([#548])
+
 ## Addressable 2.10.0 <a name="v2.10.0">
 
 ### Breaking changes
@@ -131,6 +135,7 @@
 [#700]: https://github.com/sporkmonger/addressable/pull/700
 [#701]: https://github.com/sporkmonger/addressable/pull/701
 [#703]: https://github.com/sporkmonger/addressable/pull/703
+[#548]: https://github.com/sporkmonger/addressable/issues/548
 [#706]: https://github.com/sporkmonger/addressable/pull/706
 [#710]: https://github.com/sporkmonger/addressable/pull/710
 [#711]: https://github.com/sporkmonger/addressable/pull/711
