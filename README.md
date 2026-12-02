@@ -100,6 +100,7 @@ idn gem:
 
 ```console
 $ sudo apt-get install libidn11-dev # Debian/Ubuntu
+$ sudo zypper install libidn-devel # openSUSE
 $ brew install libidn # OS X
 $ gem install idn-ruby
 ```
