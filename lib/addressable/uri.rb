@@ -657,17 +657,24 @@ module Addressable
         end
         character_class = /[^#{character_class}]/
       end
+      keep_percent = leave_encoded.include?("%")
+      upcase_encoded = keep_percent ? "" : leave_encoded
+      # Without "%" or non-ASCII characters there is nothing to decode or
+      # compose, so only encoding is left.
+      if component.ascii_only? && !component.include?("%")
+        encoded = self.encode_component(component, character_class, upcase_encoded)
+        encoded.force_encoding(Encoding::UTF_8)
+        return encoded
+      end
       # We can't perform regexps on invalid UTF sequences, but
       # here we need to, so switch to ASCII.
       component = component.dup
       component.force_encoding(Encoding::ASCII_8BIT)
-      keep_percent = leave_encoded.include?("%")
       # Then every "%" must start a triplet, or decoding could form one:
       # "%%32%46" would become "%2F".
       if keep_percent
         component = component.gsub(NormalizeByPosition::BARE_PERCENT, "%25")
       end
-      upcase_encoded = keep_percent ? "" : leave_encoded
       unencoded = self.unencode_component(component, String, leave_encoded)
       begin
         # Composing a triplet's last hex digit with a combining mark that
