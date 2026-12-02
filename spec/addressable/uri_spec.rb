@@ -2175,9 +2175,9 @@ describe Addressable::URI, "when parsed from " +
   it "should have the correct username after assignment" do
     @uri.user = "user@123!"
     expect(@uri.user).to eq("user@123!")
-    expect(@uri.normalized_user).to eq("user%40123%21")
+    expect(@uri.normalized_user).to eq("user%40123!")
     expect(@uri.password).to eq(nil)
-    expect(@uri.normalize.to_s).to eq("http://user%40123%21@example.com/")
+    expect(@uri.normalize.to_s).to eq("http://user%40123!@example.com/")
   end
 
   it "should have the correct password after assignment" do
@@ -2187,12 +2187,20 @@ describe Addressable::URI, "when parsed from " +
     expect(@uri.to_s).to eq("http://:newpass@example.com")
   end
 
+  it "leaves sub-delimiters unencoded in the normalized user and password" do
+    uri = Addressable::URI.parse("https://u$er!:pa$s@google.com")
+    expect(uri.normalized_user).to eq('u$er!')
+    expect(uri.normalized_password).to eq('pa$s')
+    expect(uri.normalized_userinfo).to eq('u$er!:pa$s')
+    expect(uri.normalize.to_s).to eq('https://u$er!:pa$s@google.com/')
+  end
+
   it "should have the correct password after assignment" do
     @uri.password = "%23secret@123!"
     expect(@uri.password).to eq("%23secret@123!")
-    expect(@uri.normalized_password).to eq("%23secret%40123%21")
+    expect(@uri.normalized_password).to eq("%23secret%40123!")
     expect(@uri.user).to eq("")
-    expect(@uri.normalize.to_s).to eq("http://:%23secret%40123%21@example.com/")
+    expect(@uri.normalize.to_s).to eq("http://:%23secret%40123!@example.com/")
     expect(@uri.omit(:password).to_s).to eq("http://example.com")
   end
 
