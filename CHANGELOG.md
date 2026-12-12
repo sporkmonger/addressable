@@ -66,7 +66,7 @@
 - Fix `#display_uri` showing a different name for a host whose A-label has a pct-encoded character: `http://xn--mn%3Fchen-n2a.example/` displays as itself, not as `http://mn%ã3Fchen.example/` ([#716])
 - Fix `#normalize` decoding a pct-encoded bracket in a registered name: `http://a%5Db.example/` gives `http://a%5Db.example/`, not `http://a]b.example/` ([GHSA-c7j3-jq7p-v3pr])
 - Speed up `.unencode` on TruffleRuby for a long run of pct-encoded bytes that aren't ASCII ([#720])
-- Fix `#omit` leaving an empty user, or raising `InvalidURIError`, when it drops the user, password and scheme together: `omit(:scheme, :user, :password)` on `https://user:password@dev.domain.com` gives `//dev.domain.com`, not `//@dev.domain.com` ([#363])
+- Fix `#omit` leaving an empty user, or raising `InvalidURIError`, when it drops the user, password and scheme together: `omit(:scheme, :user, :password)` on `https://user:password@dev.domain.com` gives `//dev.domain.com`, not `//@dev.domain.com` ([#363], [#739])
 
 ### `Addressable::Template`
 
@@ -141,6 +141,7 @@
 [#715]: https://github.com/sporkmonger/addressable/pull/715
 [#716]: https://github.com/sporkmonger/addressable/pull/716
 [#720]: https://github.com/sporkmonger/addressable/pull/720
+[#739]: https://github.com/sporkmonger/addressable/pull/739
 [GHSA-c7j3-jq7p-v3pr]: https://github.com/sporkmonger/addressable/security/advisories/GHSA-c7j3-jq7p-v3pr
 [GHSA-cwmp-x65r-27fv]: https://github.com/sporkmonger/addressable/security/advisories/GHSA-cwmp-x65r-27fv
 [GHSA-fccw-gx6q-mh6c]: https://github.com/sporkmonger/addressable/security/advisories/GHSA-fccw-gx6q-mh6c
