@@ -66,6 +66,7 @@
 - Fix `#display_uri` showing a different name for a host whose A-label has a pct-encoded character: `http://xn--mn%3Fchen-n2a.example/` displays as itself, not as `http://mn%ã3Fchen.example/` ([#716])
 - Fix `#normalize` decoding a pct-encoded bracket in a registered name: `http://a%5Db.example/` gives `http://a%5Db.example/`, not `http://a]b.example/` ([GHSA-c7j3-jq7p-v3pr])
 - Speed up `.unencode` on TruffleRuby for a long run of pct-encoded bytes that aren't ASCII ([#720])
+- Fix `#omit` leaving an empty user, or raising `InvalidURIError`, when it drops the user, password and scheme together: `omit(:scheme, :user, :password)` on `https://user:password@dev.domain.com` gives `//dev.domain.com`, not `//@dev.domain.com` ([#363])
 
 ### `Addressable::Template`
 
@@ -93,6 +94,7 @@
 - Fix the native `.to_ascii` and `.to_unicode` crashing the process for a string that isn't tagged as UTF-8 and has bytes that aren't valid UTF-8, such as `"caf\xE9.example".b`; they raise `ArgumentError`, as they do for a UTF-8 string ([#710])
 
 [#133]: https://github.com/sporkmonger/addressable/pull/133
+[#363]: https://github.com/sporkmonger/addressable/issues/363
 [#512]: https://github.com/sporkmonger/addressable/pull/512
 [#550]: https://github.com/sporkmonger/addressable/pull/550
 [#589]: https://github.com/sporkmonger/addressable/pull/589
