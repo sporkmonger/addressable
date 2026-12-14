@@ -37,22 +37,24 @@ module Addressable
       # Labels are converted separately, since libidn fails on a name with an
       # empty label, and a label that can't be converted is kept unchanged.
       def self.to_ascii(value)
-        value.split('.', -1).map do |label|
+        IDNA.utf8(value).split('.', -1).map do |label|
           begin
+            IDNA.check_nul!(label)
             label.empty? ? label : IDN::Idna.toASCII(label, IDN::Idna::ALLOW_UNASSIGNED)
-          rescue IDN::Idna::IdnaError => e
+          rescue IDN::Idna::IdnaError, InvalidLabel => e
             Addressable::IDNA.strict_mode ? raise(Error.new(e.message)) : label
           end
         end.join('.')
       end
 
       def self.to_unicode(value)
-        value.split('.', -1).map do |label|
+        IDNA.utf8(value).split('.', -1).map do |label|
           next label if label.empty?
           begin
+            IDNA.check_nul!(label)
             decoded = IDN::Idna.toUnicode(label, IDN::Idna::ALLOW_UNASSIGNED)
-            decoded =~ DISPLAY_CHANGING ? label : decoded
-          rescue IDN::Idna::IdnaError => e
+            IDNA.display_changing?(decoded) ? label : decoded
+          rescue IDN::Idna::IdnaError, InvalidLabel => e
             Addressable::IDNA.strict_mode ? raise(Error.new(e.message)) : label
           end
         end.join('.')

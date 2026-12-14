@@ -172,6 +172,8 @@ describe "Type conversion" do
     '{hello}' => '1234',
     '{nothing}' => '',
     '{sym}' => 'symbolic',
+    # Deprecated: Ruby 3.2 and earlier are no longer supported, so this
+    # check for Ruby before 2.4 will be removed in a future update.
     '{decimal}' => RUBY_VERSION < '2.4.0' ? '0.1E1' : '0.1e1'
   }
 end
@@ -665,11 +667,14 @@ describe "Modifiers" do
       expect(Addressable::Template.new("/x{var:9999}").variables).to eq(["var"])
     end
 
-    it "matches the expression as literal text" do
-      template = Addressable::Template.new("/x{var:0}/{semi}")
-      expect(template.extract("/x{var:0}/a")).to eq("semi" => "a")
-      expect(template.extract("/x%7Bvar:0%7D/a")).to eq(nil)
-      expect(template.extract("/x/a")).to eq(nil)
+    it "raises when matching" do
+      ["/x{var:0}/{semi}", "/x{var:10000}/{semi}"].each do |pattern|
+        template = Addressable::Template.new(pattern)
+        expect { template.extract("/x/a") }.to raise_error(
+          Addressable::Template::InvalidTemplateError,
+          /Invalid template expression "\{var:\d+\}" at position 2/
+        )
+      end
     end
   end
   context "explode" do
@@ -859,13 +864,20 @@ describe "Expansion" do
       expect(template.extract("/50%25off/value")).to eq(nil)
     end
 
-    it "matches braces that don't start an expression as they are" do
-      template = Addressable::Template.new("x{a.*}/{var}")
-      expect(template.extract("x{a.*}/value")).to eq("var" => "value")
-      expect(template.extract("x%7Ba.*%7D/value")).to eq(nil)
-      expect(template.extract("x{aZZZ}/value")).to eq(nil)
-      template = Addressable::Template.new("x{a(}/{var}")
-      expect(template.extract("x{a(}/value")).to eq("var" => "value")
+    it "raises when matching braces that don't start an expression" do
+      ["x{a.*}/{var}", "x{a(}/{var}"].each do |pattern|
+        template = Addressable::Template.new(pattern)
+        expect { template.extract("x{a.*}/value") }.to raise_error(
+          Addressable::Template::InvalidTemplateError,
+          /Invalid template expression "\{a[.(]\*?\}" at position 1/
+        )
+      end
+    end
+
+    it "matches encoded braces as literal text" do
+      template = Addressable::Template.new("x%7Ba%7D/{var}")
+      expect(template.extract("x%7Ba%7D/value")).to eq("var" => "value")
+      expect(template.extract("x{a}/value")).to eq(nil)
     end
 
     it "extracts the values from an expansion" do
@@ -983,6 +995,32 @@ describe "Expansion" do
         expect { template.partial_expand(subject) }.to raise_error(*expectation)
         expect { template.partial_expand({}) }.to raise_error(*expectation)
       end
+
+      it "raises #{error_class} when matching #{pattern.inspect}" do
+        template = Addressable::Template.new(pattern)
+        expectation = [error_class, message].compact
+        expect { template.match(pattern) }.to raise_error(*expectation)
+        expect { template.match("/x") }.to raise_error(*expectation)
+        expect { template.extract(pattern) }.to raise_error(*expectation)
+      end
+
+      it "raises #{error_class} when building a regexp for #{pattern.inspect}" do
+        template = Addressable::Template.new(pattern)
+        expectation = [error_class, message].compact
+        expect { template.to_regexp }.to raise_error(*expectation)
+        expect { template.source }.to raise_error(*expectation)
+        expect { template.named_captures }.to raise_error(*expectation)
+      end
+    end
+
+    it "raises when matching before looking at the URI" do
+      template = Addressable::Template.new("/{id")
+      error = Addressable::Template::InvalidTemplateError
+      expect { template.match("http://[") }.to raise_error(error)
+      expect { template.match("/\xA4".b) }.to raise_error(error)
+      expect { template.match(Addressable::URI.parse("/1")) }.to raise_error(error)
+      processor = Class.new { def self.match(name) ".*" end }
+      expect { template.extract("/1", processor) }.to raise_error(error)
     end
 
     it "raises errors that are InvalidTemplateErrors" do
@@ -994,10 +1032,30 @@ describe "Expansion" do
       )
     end
 
-    it "still creates and matches the template" do
+    it "still creates the template" do
       template = Addressable::Template.new("x{a.*}/{var}")
+      expect(template.pattern).to eq("x{a.*}/{var}")
       expect(template.variables).to eq(["var"])
-      expect(template.extract("x{a.*}/value")).to eq("var" => "value")
+    end
+
+    it "lists only the variables of valid expressions" do
+      template = Addressable::Template.new(
+        "/{=a}/{b}{,c}{!d}{@e}{|f*}{g:0}{?h}"
+      )
+      expect(template.variables).to eq(["b", "h"])
+      expect(Addressable::Template.new("/{var}{!var}").variables).to eq(["var"])
+      expect(Addressable::Template.new("/{!var}{var}").variables).to eq(["var"])
+    end
+
+    it "can be frozen, and still raises when matching" do
+      template = Addressable::Template.new("x{a.*}/{var}").freeze
+      expect(template).to be_frozen
+      expect { template.extract("x{a.*}/value") }.to raise_error(
+        Addressable::Template::InvalidTemplateError
+      )
+      expect { template.to_regexp }.to raise_error(
+        Addressable::Template::InvalidTemplateError
+      )
     end
 
     it "expands variable names the grammar allows" do
@@ -1008,12 +1066,66 @@ describe "Expansion" do
     end
 
     it "expands long templates with non-ASCII literals in linear time" do
-      template = Addressable::Template.new("é{a}" * 100_000)
-      expect do
-        Timeout.timeout(10) do
-          expect(template.expand("a" => "x").to_str).to eq("%C3%A9x" * 100_000)
-        end
-      end.not_to raise_error
+      # Compared with ASCII literals on the same runner, so that a slow or
+      # busy runner doesn't fail the spec. Scanning literals by character
+      # offset, which is quadratic, took over ten times as long at this size.
+      size = 50_000
+      ascii = Addressable::Template.new("a{a}" * size)
+      non_ascii = Addressable::Template.new("é{a}" * size)
+      fastest = lambda do |template|
+        3.times.map do
+          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          template.expand("a" => "x")
+          Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+        end.min
+      end
+      expect(non_ascii.expand("a" => "x").to_str).to eq("%C3%A9x" * size)
+      ascii_time = fastest.call(ascii)
+      non_ascii_time = fastest.call(non_ascii)
+      expect(non_ascii_time).to be < (ascii_time * 4) + 0.05
+    end
+
+    it "builds the regexp for long templates with non-ASCII literals in " +
+        "linear time", regexp_timing: true do
+      # Compared with ASCII literals on the same runner, so that a slow or
+      # busy runner doesn't fail the spec. Finding each expression by
+      # character offset, which is quadratic, took over five times as long at
+      # this size. Each run builds a new template, since the regexp is cached.
+      size = 20_000
+      fastest = lambda do |literal|
+        3.times.map do
+          template = Addressable::Template.new("#{literal}{a}" * size)
+          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          template.to_regexp
+          Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+        end.min
+      end
+      non_ascii = Addressable::Template.new("é{a}é{b}")
+      expect(non_ascii.extract("%C3%A9x%C3%A9y")).to eq("a" => "x", "b" => "y")
+      ascii_time = fastest.call("a")
+      non_ascii_time = fastest.call("é")
+      expect(non_ascii_time).to be < (ascii_time * 4) + 0.05
+    end
+
+    it "builds the regexp for long templates of adjacent expressions in " +
+        "linear time", regexp_timing: true do
+      # Compared with expressions separated by literals on the same runner,
+      # so that a slow or busy runner doesn't fail the spec. Looking through
+      # every later expression for one that could start with a comma, which
+      # is quadratic, took over a hundred times as long at this size. Each
+      # run builds a new template, since the regexp is cached.
+      size = 5_000
+      fastest = lambda do |piece|
+        3.times.map do
+          template = Addressable::Template.new(piece * size)
+          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          template.to_regexp
+          Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+        end.min
+      end
+      separated_time = fastest.call("a{a}")
+      adjacent_time = fastest.call("{a}")
+      expect(adjacent_time).to be < (separated_time * 4) + 0.05
     end
 
     it "checks long templates in linear time" do
@@ -1481,11 +1593,11 @@ describe Addressable::Template do
       }
       its(:variables){ should == ["hash", "first"] }
       its(:captures){ should == [
-        {"a" => "1", "b" => "2", "c" => "3", "first" => "foo"}, nil] }
+        {"a" => "1", "b" => "2", "c" => "3"}, "foo"] }
     end
-    # Note that this expansion is impossible to revert deterministically - the
-    # * operator means first could have been a key of hash or a separate key.
-    # Semantically, a separate key is more likely, but both are possible.
+    # The * operator means first could have been a key of hash or a separate
+    # key. A pair with the name of a variable that isn't exploded is that
+    # variable's, so it's read as a separate key.
     context "fourth uri" do
       subject {
         Addressable::Template.new(
@@ -1494,7 +1606,7 @@ describe Addressable::Template do
       }
       its(:variables){ should == ["hash", "first"] }
       its(:captures){ should == [
-        {"a" => "1", "b" => "2", "c" => "3", "first"=> "foo"}, nil] }
+        {"a" => "1", "b" => "2", "c" => "3"}, "foo"] }
     end
     context "fifth uri" do
       subject {
@@ -1512,7 +1624,7 @@ describe Addressable::Template do
         ).match("http://example.com/docs/readme/edit")
       }
       its(:variables){ should == ["base", "file"] }
-      its(:captures){ should == [nil, "docs/readme"] }
+      its(:captures){ should == ["docs/readme", nil] }
     end
     context "multi-variable # expression followed by a literal" do
       subject {
@@ -1521,7 +1633,7 @@ describe Addressable::Template do
         ).match("http://example.com/#x/")
       }
       its(:variables){ should == ["a", "b", "c"] }
-      its(:captures){ should == [nil, "x", nil] }
+      its(:captures){ should == ["x", nil, nil] }
     end
     context "+ expression with a variable before an explode modifier" do
       subject {
@@ -1530,7 +1642,7 @@ describe Addressable::Template do
         ).match("http://example.com/a/b")
       }
       its(:variables){ should == ["path", "segments"] }
-      its(:captures){ should == ["a/b", []] }
+      its(:captures){ should == ["a/b", nil] }
     end
   end
 
@@ -1656,19 +1768,32 @@ describe Addressable::Template do
         end
       end
     end
+    # These specs document how partial expansion behaves, not what's
+    # strictly correct. RFC 6570 has no expression that writes a "," only if
+    # a missing variable is given a value later, so the result is right if
+    # the missing variables stay undefined, and has one comma too few for
+    # each that's given a value later. The specs pin both outcomes, so that a
+    # change to either is deliberate.
     context "partial_expand with some variables of a comma expression" do
       {
-        ["{one,two,three}", {two: "2", three: "3"}] => "{one}2,3",
-        ["{+one,two,three}", {one: "1", three: "3"}] => "1{+two},3",
-        ["{#one,two}", {one: "1"}] => "#1{+two}",
-        ["{#one,two}", {two: "2"}] => "{#one}#2"
-      }.each do |(pattern, mapping), expected|
-        it "keeps the separator between given values in #{pattern}" do
+        ["{one,two,three}", {two: "2", three: "3"}, {one: "1"}] =>
+          ["{one}2,3", "12,3", "1,2,3"],
+        ["{+one,two,three}", {one: "1", three: "3"}, {two: "2"}] =>
+          ["1{+two},3", "12,3", "1,2,3"],
+        ["{#one,two}", {one: "1"}, {two: "2"}] => ["#1{+two}", "#12", "#1,2"],
+        ["{#one,two}", {two: "2"}, {one: "1"}] => ['#{+one}2', "#12", "#1,2"]
+      }.each do |(pattern, mapping, later), (expected, incomplete, correct)|
+        it "keeps the separator between given values in #{pattern}, " \
+            "but not before a missing one" do
           template = Addressable::Template.new(pattern)
           expect(template.partial_expand(mapping).pattern).to eq(expected)
           expect(Addressable::Template.new(expected).expand({}).to_str).to eq(
             template.expand(mapping).to_str
           )
+          # Wrong: expanding all at once gives the correct one.
+          partial = Addressable::Template.new(expected)
+          expect(partial.expand(later).to_str).to eq(incomplete)
+          expect(template.expand(mapping.merge(later)).to_str).to eq(correct)
         end
       end
     end
@@ -2873,20 +2998,32 @@ describe Addressable::Template, "with text that isn't valid UTF-8" do
   end
 end
 
-describe Addressable::Template, "extracting an exploded named list" do
-  # An exploded list in ;, ? or & expansion repeats the variable's name,
-  # where an associative array uses its own keys (RFC 6570 section 3.2.1).
+describe Addressable::Template, "extracting an exploded named value" do
+  # An exploded ;, ? or & value is read as an associative array, keyed by
+  # the names in the URI. An exploded list repeats the variable's name, so
+  # it's read as an associative array with that one key, which keeps the
+  # last member.
   {
-    ["{?a*}", "?a=x&a=y"] => {"a" => ["x", "y"]},
-    ["{?a*}", "?a=x&a=y&a=z"] => {"a" => ["x", "y", "z"]},
-    ["{?a*}", "?a=x"] => {"a" => ["x"]},
-    ["{&a*}", "&a=x&a=y"] => {"a" => ["x", "y"]},
-    ["{;a*}", ";a=x;a=y"] => {"a" => ["x", "y"]},
-    ["{;a*}", ";a;a=y"] => {"a" => ["", "y"]},
-    ["{?a*}", "?a=x%20y&a=c%26d"] => {"a" => ["x y", "c&d"]},
-    ["/p{?q,a*}", "/p?q=1&a=x&a=y"] => {"q" => "1", "a" => ["x", "y"]}
+    ["{?a*}", "?a=x"] => {"a" => {"a" => "x"}},
+    ["{?a*}", "?a=x&a=y"] => {"a" => {"a" => "y"}},
+    ["{?a*}", "?a=x&a=y&a=z"] => {"a" => {"a" => "z"}},
+    ["{&a*}", "&a=x&a=y"] => {"a" => {"a" => "y"}},
+    ["{;a*}", ";a=x;a=y"] => {"a" => {"a" => "y"}},
+    ["{;a*}", ";a=y;a"] => {"a" => {"a" => ""}},
+    ["{?a*}", "?a=c%26d&a=x%20y"] => {"a" => {"a" => "x y"}},
+    ["/p{?q,a*}", "/p?q=1&a=x&a=y"] => {"q" => "1", "a" => {"a" => "y"}}
   }.each do |(pattern, uri), mapping|
     it "extracts #{mapping.inspect} from #{uri} with #{pattern}" do
+      expect(Addressable::Template.new(pattern).extract(uri)).to eq(mapping)
+    end
+  end
+
+  {
+    ["{?a*}", "?a=x"] => {"a" => {"a" => "x"}},
+    ["{?a*}", "?k=v&l=w"] => {"a" => {"k" => "v", "l" => "w"}},
+    ["{;a*}", ";k;l=v"] => {"a" => {"k" => "", "l" => "v"}}
+  }.each do |(pattern, uri), mapping|
+    it "expands #{mapping.inspect} back to #{uri} with #{pattern}" do
       template = Addressable::Template.new(pattern)
       expect(template.extract(uri)).to eq(mapping)
       expect(template.expand(mapping).to_s).to eq(uri)
@@ -2903,20 +3040,20 @@ describe Addressable::Template, "extracting an exploded named list" do
     end
   end
 
-  it "compares each key with the variable's name as written" do
+  it "decodes each key" do
     template = Addressable::Template.new("{?a*}")
     expect(template.extract("?%61=x")).to eq("a" => {"a" => "x"})
-    expect(template.extract("?a=x&%61=y")).to eq("a" => {"a" => "y"})
+    expect(template.extract("?a=x&%62=y")).to eq("a" => {"a" => "x", "b" => "y"})
     template = Addressable::Template.new("{?a%20b*}")
-    expect(template.extract("?a%20b=x&a%20b=y")).to eq("a%20b" => ["x", "y"])
+    expect(template.extract("?a%20b=x")).to eq("a%20b" => {"a b" => "x"})
   end
 
-  it "keeps a value's \"=\" in an exploded list or associative array" do
-    expect(Addressable::Template.new("{?a*}").extract("?a=x=y&a=z")).to eq(
-      "a" => ["x=y", "z"]
-    )
+  it "keeps everything after a value's first \"=\"" do
     expect(Addressable::Template.new("{?a*}").extract("?k=x=y")).to eq(
       "a" => {"k" => "x=y"}
+    )
+    expect(Addressable::Template.new("{;a*}").extract(";k==")).to eq(
+      "a" => {"k" => "="}
     )
   end
 end
@@ -2947,10 +3084,10 @@ describe Addressable::Template, "expanding empty members with ;" do
     expect(partial.pattern).to eq(";a;a=y{?b}")
   end
 
-  it "extracts the members again" do
+  it "extracts the pairs again" do
     template = Addressable::Template.new("{;a*}")
-    expect(template.extract(";a;a=y")).to eq("a" => ["", "y"])
     expect(template.extract(";k;l=v")).to eq("a" => {"k" => "", "l" => "v"})
+    expect(template.extract(";k=v;l")).to eq("a" => {"k" => "v", "l" => ""})
   end
 end
 
@@ -2978,5 +3115,188 @@ describe Addressable::Template, "expanding a list with one empty member" do
   it "expands it the same way when partially expanding" do
     template = Addressable::Template.new("{;a}{?b}")
     expect(template.partial_expand("a" => [""]).pattern).to eq(";a={?b}")
+  end
+end
+
+# These specs document how partial expansion behaves, not what's strictly
+# correct. RFC 6570 has no expression that writes a "," only if a missing
+# variable is given a value later, so a partial result matches expanding all
+# at once only if the missing variables stay undefined. The specs pin the
+# result of giving them values later too, next to the correct one, so that a
+# change to either is deliberate.
+describe Addressable::Template, "partially expanding a fragment expression" do
+  full = {"x" => "1", "hello" => "H", "y" => "2"}
+
+  # Once a given variable is defined, the expression's "#" is certain, so it
+  # comes first, once, and the missing variables continue with reserved
+  # expansion. The "#" is right in every case; the commas aren't.
+  {
+    {"hello" => "H"} => ['#{+x}H{+y}', "#1H2"],
+    {"hello" => "H", "y" => "2"} => ['#{+x}H,2', "#1H,2"],
+    {"y" => "2"} => ['#{+x,hello}2', "#1,H2"],
+    {"x" => "1"} => ['#1{+hello,y}', "#1H,2"],
+    {"hello" => ""} => ['#{+x}{+y}', "#12"]
+  }.each do |given, (pattern, incomplete)|
+    it "gives #{pattern} for {#x,hello,y} with #{given.inspect}, which " \
+        "matches expanding all at once only if the rest stay undefined" do
+      template = Addressable::Template.new("{#x,hello,y}")
+      partial = template.partial_expand(given)
+      expect(partial.pattern).to eq(pattern)
+      expect(partial.expand({}).to_s).to eq(template.expand(given).to_s)
+      rest = full.reject { |name, _| given.key?(name) }
+      expect(partial.expand(rest).to_s.count("#")).to eq(1)
+      expect(partial.expand(rest).to_s).not_to include("%23")
+      # Wrong: expanding all at once gives the correct one.
+      expect(partial.expand(rest).to_s).to eq(incomplete)
+      expect(partial.expand(rest).to_s).not_to eq(
+        template.expand(given.merge(rest)).to_s
+      )
+    end
+  end
+
+  it "keeps the missing variables around an undefined one together" do
+    template = Addressable::Template.new("{#x,hello,y}")
+    partial = template.partial_expand("hello" => nil)
+    expect(partial.pattern).to eq("{#x,y}")
+    expect(partial.expand("x" => "1", "y" => "2").to_s).to eq("#1,2")
+    expect(partial.expand({}).to_s).to eq("")
+  end
+end
+
+describe Addressable::Template, "partially expanding around an undefined variable" do
+  # An undefined variable adds nothing, so the missing variables on either
+  # side of it stay in one expression and keep their separator.
+  {
+    "{x,hello,y}" => ["{x,y}", "1,2"],
+    "{+x,hello,y}" => ["{+x,y}", "1,2"],
+    "{/x,hello,y}" => ["{/x,y}", "/1/2"],
+    "{.x,hello,y}" => ["{.x,y}", ".1.2"],
+    "{;x,hello,y}" => ["{;x,y}", ";x=1;y=2"]
+  }.each do |pattern, (partial_pattern, expanded)|
+    it "gives #{partial_pattern} for #{pattern} with hello undefined" do
+      partial = Addressable::Template.new(pattern).partial_expand("hello" => nil)
+      expect(partial.pattern).to eq(partial_pattern)
+      expect(partial.expand("x" => "1", "y" => "2").to_s).to eq(expanded)
+    end
+  end
+end
+
+describe Addressable::Template, "extracting a label value that contains a dot" do
+  # Label expansion leaves a "." in a value as it is, which adds labels
+  # (RFC 6570 section 3.2.5), so where a value ends is only known where the
+  # expression is delimited by the start or end of the URI or by characters
+  # that can't be part of its expansion (section 1.4). A lone label variable
+  # delimited that way can take the dots.
+  {
+    ["/f{.ext}", "/f.tar.gz"] => {"ext" => "tar.gz"},
+    ["{.a}", ".A.B"] => {"a" => "A.B"},
+    ["X{.var}", "X.a.b"] => {"var" => "a.b"},
+    ["/f{.ext}", "/f.t%C3%A9.gz"] => {"ext" => "té.gz"},
+    ["/f{.ext}/raw", "/f.tar.gz/raw"] => {"ext" => "tar.gz"},
+    ["/f{.ext};v", "/f.tar.gz;v"] => {"ext" => "tar.gz"},
+    ["/f{.ext}#top", "/f.tar.gz#top"] => {"ext" => "tar.gz"},
+    ["/f{.ext}{?q}", "/f.tar.gz?q=1"] => {"ext" => "tar.gz", "q" => "1"},
+    ["/f{.ext}{&q}", "/f.tar.gz&q=1"] => {"ext" => "tar.gz", "q" => "1"},
+    ["/f{.ext}{;q}", "/f.tar.gz;q=1"] => {"ext" => "tar.gz", "q" => "1"},
+    ["/f{.ext}{#s}", "/f.tar.gz#x"] => {"ext" => "tar.gz", "s" => "x"},
+    ["/f{.ext}{/y}", "/f.tar.gz/z"] => {"ext" => "tar.gz", "y" => "z"},
+    ["/f{.ext}{/y}{?q}", "/f.tar.gz"] =>
+      {"ext" => "tar.gz", "y" => nil, "q" => nil},
+    ["{+base}/f{.ext}", "x/f.a/f.b.c"] => {"base" => "x/f.a", "ext" => "b.c"}
+  }.each do |(pattern, uri), mapping|
+    it "extracts #{mapping.inspect} from #{uri} with #{pattern}" do
+      template = Addressable::Template.new(pattern)
+      expect(template.extract(uri)).to eq(mapping)
+      expect(template.expand(mapping).to_s).to eq(uri)
+    end
+  end
+
+  # Elsewhere, a "." could end the value or start the next label, so each
+  # "." is still read as starting a label. These results aren't the only
+  # reading of the URI, and for some of them none is found.
+  {
+    ["/{name}{.ext}", "/archive.tar.gz"] =>
+      {"name" => "archive.tar", "ext" => "gz"},
+    ["/f{.ext}{/y}.bak", "/f.gz.bak"] => {"ext" => "gz", "y" => nil},
+    ["/f{.ext}{/y}.bak", "/f.tar.gz.bak"] => nil,
+    ["/f{.ext}.bak", "/f.tar.gz.bak"] => nil,
+    ["/f{.ext}{+r}", "/f.tar.gz/x"] => {"ext" => nil, "r" => ".tar.gz/x"},
+    ["{.a}{.b}", ".x.y.z"] => nil,
+    ["{.a,b}", ".A.B.C"] => nil,
+    ["{.a*}", ".A.B.C"] => {"a" => ["A", "B", "C"]},
+    # Once a fragment may have started, a later "#" can be "%23", which a
+    # label value could contain.
+    ["#a{.ext}#b", "#a.gz%23b"] => {"ext" => "gz"},
+    ["#a{.ext}#b", "#a.tar.gz%23b"] => nil,
+    ["#a{.ext}{#s}", "#a.gz%23x"] => {"ext" => "gz", "s" => "x"},
+    ["#a{.ext}{#s}", "#a.tar.gz%23x"] => nil
+  }.each do |(pattern, uri), mapping|
+    it "extracts #{mapping.inspect} from #{uri} with #{pattern}" do
+      expect(Addressable::Template.new(pattern).extract(uri)).to eq(mapping)
+    end
+  end
+
+  it "matches a long run of labels in linear time" do
+    template = Addressable::Template.new("/f{.ext}")
+    expect do
+      Timeout.timeout(10) do
+        expect(template.match("/f" + (".a" * 50_000) + "!")).to be_nil
+        expect(template.extract("/f" + (".a" * 50_000))).to eq(
+          "ext" => ("a." * 50_000).chop
+        )
+      end
+    end.not_to raise_error
+  end
+end
+
+describe Addressable::Template, "when building its regexp" do
+  # Within a build, what an expression's regexp depends on is worked out
+  # once for each set of surroundings and shared by the expressions that
+  # have them. Working it out again for every expression must give the same
+  # regexps, both where every choice is kept open and where the template
+  # commits to choices.
+  it "gives the same regexps as when each expression is worked out alone" do
+    random = Random.new(20_261_123)
+    operators = ["", "+", "#", ".", "/", ";", "?", "&"]
+    pieces = ["", "", "/", "-", ".", ",", "#", "é", "x", ";", "=",
+              "%23", ".json", "/x/"]
+    pick = lambda { |values| values[random.rand(values.size)] }
+    patterns = Array.new(300) do
+      expressions = Array.new(random.rand(1..6)) do
+        varspecs = Array.new(random.rand(1..3)) do
+          name = pick.call(%w[a b c d])
+          pick.call([name, name, "#{name}*", "#{name}:3"])
+        end
+        pick.call(pieces) + "{#{pick.call(operators)}#{varspecs.join(',')}}"
+      end
+      expressions.join + pick.call(pieces)
+    end
+    patterns += [
+      "é{a}" * 50, "{a}" * 50, "a{a}/" * 50, "{a,b}-" * 30,
+      "{+a}é/" * 30, "{/a*}." * 30, "{a}/x/{+b}" * 20,
+      # Expressions alike but for the literal text, the expressions or the
+      # literal text after them, or the characters their values can take.
+      "{+a}\#{b}\#{c}", ".{a}-{a}-{b}/x/{;b}{;a}/x/{c*,c}?",
+      "&{;a}/x/{+d,c:3}{&b,b:3,b}/{/d,d,b}x{d}x{?c}%23",
+      ",{/b,c}.{/d,b}{\#d,a}.{.b,a:3,a*}.json{d,a:3}{+b,b}."
+    ]
+    regexps = lambda do |pattern, cached|
+      [true, false].map do |linear|
+        template = Addressable::Template.new(pattern)
+        template.define_singleton_method(:linear_time?) { |_| linear }
+        unless cached
+          template.define_singleton_method(:build_memo) { |_, &block| block.call }
+        end
+        begin
+          template.to_regexp.source
+        rescue Addressable::Template::InvalidTemplateError => error
+          error.class
+        end
+      end
+    end
+    patterns.each do |pattern|
+      expect(regexps.call(pattern, false)).to eq(regexps.call(pattern, true)),
+        "different regexps for #{pattern.inspect}"
+    end
   end
 end

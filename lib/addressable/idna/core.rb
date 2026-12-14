@@ -26,6 +26,12 @@ module Addressable
     class PunycodeBigOutput < Error; end
     # Input needs wider integers to process.
     class PunycodeOverflow < Error; end
+    # A label is empty after nameprep, breaks the bidi rule, or has a NUL.
+    class InvalidLabel < Error; end
+
+    # The errors .to_ascii raises for a domain name it can't convert (only
+    # in strict mode, otherwise the label is kept unchanged).
+    CONVERSION_ERRORS = [Error].freeze
 
     # Characters that change how a label displays without being visible
     # themselves: controls, format characters such as bidi overrides and
@@ -35,6 +41,37 @@ module Addressable
     # are also default ignorable are left out of the second set, since Ruby
     # warns about a duplicated range in a character class.
     DISPLAY_CHANGING = /[\p{Cc}\p{Cf}[\p{Default_Ignorable_Code_Point}&&\P{Cf}]]/
+
+    # The label separators of IDNA2003 (Section 3.1 of RFC 3490, since
+    # obsoleted by RFC 5890 and RFC 5891). A label that decodes to one of
+    # them would display as two labels.
+    LABEL_SEPARATORS = /[.\u3002\uFF0E\uFF61]/
+
+    # A host name has only ASCII letters, digits and hyphens, and doesn't
+    # start or end with a hyphen. RFC 3987 says to check an IRI's host names
+    # with these rules (STD3, section 4.1 of RFC 3490), so a label that
+    # decodes to anything else isn't displayed.
+    NOT_STD3 = /[\x00-\x2C\x2E\x2F\x3A-\x40\x5B-\x60\x7B-\x7F]|\A-|-\z/
+
+    # A label that decodes to one of these is left as an A-label.
+    def self.display_changing?(decoded)
+      decoded =~ DISPLAY_CHANGING || decoded =~ LABEL_SEPARATORS || decoded =~ NOT_STD3
+    end
+
+    # The C libraries read a NUL as the end of the string and would drop the
+    # rest of the label.
+    def self.check_nul!(label)
+      raise InvalidLabel, "Invalid input: NUL" if label.include?("\0")
+    end
+
+    # The value's bytes, read as UTF-8, as the pure-Ruby implementation
+    # reads them. idn-ruby crashes when it rejects bytes from a string that
+    # isn't tagged as UTF-8. A string in an encoding that isn't
+    # ASCII-compatible, such as UTF-16, is left as it is.
+    def self.utf8(value)
+      return value unless value.encoding.ascii_compatible?
+      value.dup.force_encoding(Encoding::UTF_8)
+    end
 
     class << self
       attr_accessor :backend, :strict_mode

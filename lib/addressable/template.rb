@@ -17,6 +17,7 @@
 #++
 
 
+require "set"
 require "strscan"
 require "addressable/version"
 require "addressable/uri"
@@ -93,9 +94,12 @@ module Addressable
     # character the literals grammar leaves out stays as it is, as most other
     # implementations do.
     LITERAL_ENCODE = /[^\x00-\x7F]/
+    # Characters that label expansion encodes, so a value can't contain them
+    # as they are: the reserved set (RFC 3986 section 2.2).
+    LABEL_DELIMITER = /[:\/?#\[\]@!$&'()*+,;=]/
     private_constant :RESERVED_OPERATORS, :VALID_EXPRESSION, :TEMPLATE_TOKEN,
       :LITERAL_ENCODE, :NUMBER_SIGN_EITHER_FORM, :LITERAL_TOKEN,
-      :GROUP_NAME_CAN_START_WITH_DOT, :HEX_DIGITS
+      :GROUP_NAME_CAN_START_WITH_DOT, :HEX_DIGITS, :LABEL_DELIMITER
 
     NO_MAPPING = Object.new.freeze
     private_constant :NO_MAPPING
@@ -169,6 +173,10 @@ module Addressable
       '&' => '&',
       '/' => '/'
     }
+
+    # The operators that write each variable's name before its value.
+    NAMED_OPERATORS = [';', '?', '&'].freeze
+    private_constant :NAMED_OPERATORS
 
     ##
     # Raised if an invalid template value is supplied.
@@ -346,7 +354,7 @@ module Addressable
     def freeze
       self.variables
       self.variable_defaults
-      self.named_captures
+      parse_template_pattern(pattern)
       super
     end
 
@@ -407,8 +415,9 @@ module Addressable
     #   parameter: `[String] name`.  The <tt>match</tt> method should return
     #   a <tt>String</tt> containing a regular expression capture group for
     #   matching on that particular variable. The default value is `".*?"`.
-    #   The <tt>match</tt> method has no effect on multivariate operator
-    #   expansions.
+    #   In a <tt>;</tt>, <tt>?</tt> or <tt>&</tt> expression, the pattern
+    #   matches the value after the variable's name and <tt>=</tt>, and
+    #   <tt>restore</tt> is called with the template's variable names.
     #
     # Without a processor, each value is pct-decoded once. Reserved
     # (<tt>{+var}</tt>) and fragment (<tt>{#var}</tt>) expansion keep a
@@ -425,6 +434,27 @@ module Addressable
     # associative array. The key is compared with the name as written, so
     # <tt>{?a*}</tt> reads <tt>?%61=x</tt> as the pair <tt>%61</tt>, decoded
     # to <tt>a</tt>, not as a list.
+    #
+    # Label expansion (<tt>{.var}</tt>) leaves a <tt>.</tt> in a value as it
+    # is, so a value can only contain <tt>.</tt> where it's clear where it
+    # ends: a label expression with one variable that isn't exploded, set off
+    # on both sides by the start or end of the URI or by characters that
+    # label expansion encodes, such as <tt>/</tt>, <tt>?</tt> or <tt>;</tt>.
+    # <tt>/f{.ext}</tt> extracts <tt>tar.gz</tt> from <tt>/f.tar.gz</tt>.
+    # Elsewhere, each <tt>.</tt> starts a label: <tt>/{name}{.ext}</tt> reads
+    # <tt>/archive.tar.gz</tt> as <tt>archive.tar</tt> and <tt>gz</tt>.
+    #
+    # Matching takes time linear in the URI's length, with two exceptions on
+    # MRI before 3.3, JRuby and TruffleRuby, where it can take time
+    # polynomial in the URI's length: matching with a processor that gives a
+    # variable its own pattern, which keeps every choice open so that the
+    # pattern decides the values, and matching some templates that combine an
+    # exploded variable, or several variables in one expression, with other
+    # expressions, such as <tt>{+c*,d}{&b}.{b}</tt>.
+    #
+    # @raise [Addressable::Template::InvalidTemplateError]
+    #   If the template doesn't match the RFC 6570 grammar, e.g. an unclosed
+    #   expression or a stray <tt>}</tt>.
     #
     # @return [Hash, NilClass]
     #   The <tt>Hash</tt> mapping that was extracted from the URI, or
@@ -485,8 +515,9 @@ module Addressable
     #   parameter: `[String] name`. The <tt>match</tt> method should return
     #   a <tt>String</tt> containing a regular expression capture group for
     #   matching on that particular variable. The default value is `".*?"`.
-    #   The <tt>match</tt> method has no effect on multivariate operator
-    #   expansions.
+    #   In a <tt>;</tt>, <tt>?</tt> or <tt>&</tt> expression, the pattern
+    #   matches the value after the variable's name and <tt>=</tt>, and
+    #   <tt>restore</tt> is called with the template's variable names.
     #
     # Without a processor, each value is pct-decoded once. Reserved
     # (<tt>{+var}</tt>) and fragment (<tt>{#var}</tt>) expansion keep a
@@ -503,6 +534,27 @@ module Addressable
     # associative array. The key is compared with the name as written, so
     # <tt>{?a*}</tt> reads <tt>?%61=x</tt> as the pair <tt>%61</tt>, decoded
     # to <tt>a</tt>, not as a list.
+    #
+    # Label expansion (<tt>{.var}</tt>) leaves a <tt>.</tt> in a value as it
+    # is, so a value can only contain <tt>.</tt> where it's clear where it
+    # ends: a label expression with one variable that isn't exploded, set off
+    # on both sides by the start or end of the URI or by characters that
+    # label expansion encodes, such as <tt>/</tt>, <tt>?</tt> or <tt>;</tt>.
+    # <tt>/f{.ext}</tt> extracts <tt>tar.gz</tt> from <tt>/f.tar.gz</tt>.
+    # Elsewhere, each <tt>.</tt> starts a label: <tt>/{name}{.ext}</tt> reads
+    # <tt>/archive.tar.gz</tt> as <tt>archive.tar</tt> and <tt>gz</tt>.
+    #
+    # Matching takes time linear in the URI's length, with two exceptions on
+    # MRI before 3.3, JRuby and TruffleRuby, where it can take time
+    # polynomial in the URI's length: matching with a processor that gives a
+    # variable its own pattern, which keeps every choice open so that the
+    # pattern decides the values, and matching some templates that combine an
+    # exploded variable, or several variables in one expression, with other
+    # expressions, such as <tt>{+c*,d}{&b}.{b}</tt>.
+    #
+    # @raise [Addressable::Template::InvalidTemplateError]
+    #   If the template doesn't match the RFC 6570 grammar, e.g. an unclosed
+    #   expression or a stray <tt>}</tt>.
     #
     # @return [Hash, NilClass]
     #   The <tt>Hash</tt> mapping that was extracted from the URI, or
@@ -550,6 +602,7 @@ module Addressable
     #   match.captures
     #   #=> ["a", ["b", "c"]]
     def match(uri, processor=nil)
+      check_expressions
       # Text that isn't valid UTF-8 isn't a valid URI or IRI, so it doesn't
       # match, as below.
       return nil unless valid_utf8?(uri)
@@ -566,7 +619,7 @@ module Addressable
       mapping = {}
 
       # First, we need to process the pattern, and extract the values.
-      expansions, expansion_regexp =
+      expansions, expansion_regexp, patterns =
         parse_template_pattern(pattern, processor)
 
       matched = uri.to_str.match(expansion_regexp)
@@ -577,9 +630,28 @@ module Addressable
         return Addressable::Template::MatchData.new(uri, self, mapping)
       elsif expansions.size > 0
         index = 0
-        expansions.each do |expansion|
+        split = !(processor && processor.respond_to?(:match))
+        expansions.each_with_index do |expansion, expansion_index|
           _, operator, varlist = *expansion.match(EXPRESSION)
-          varlist.split(',').each do |varspec|
+          varspecs = varlist.split(',')
+          if NAMED_OPERATORS.include?(operator)
+            named = named_values(
+              operator, varspecs, unparsed_values[index, varspecs.size],
+              patterns[expansion_index]
+            )
+            return nil unless named
+          end
+          values = if split && varspecs.size > 1
+            split_from_left(operator, varspecs, matched, index)
+          end
+          if !values && [nil, '+', '#', '/', '.'].include?(operator) &&
+              varlist.include?('*')
+            members = exploded_members(
+              operator, varspecs, unparsed_values[index, varspecs.size],
+              index, matched, uri.to_str
+            )
+          end
+          varspecs.each_with_index do |varspec, position|
             _, name, modifier = *varspec.match(VARSPEC)
             mapping[name] ||= nil
             case operator
@@ -587,32 +659,16 @@ module Addressable
               unparsed_value = unparsed_values[index]
               name = varspec[VARSPEC, 1]
               value = unparsed_value
-              value = value.split(JOINERS[operator]) if value && modifier == '*'
-            when ';', '?', '&'
-              if modifier == '*'
-                if unparsed_values[index]
-                  pairs = unparsed_values[index].split(JOINERS[operator])
-                  pairs = pairs.map do |pair|
-                    key, val = pair.split('=', 2)
-                    [key, val || ""]
-                  end
-                  # An exploded list repeats the variable's name, where an
-                  # associative array uses its own keys.
-                  if !pairs.empty? && pairs.all? { |key, _| key == name }
-                    value = pairs.map { |_, val| val }
-                  else
-                    value = pairs.inject({}) do |acc, (key, val)|
-                      acc[key] = val
-                      acc
-                    end
-                  end
-                end
-              else
-                if (unparsed_values[index])
-                  name, value = unparsed_values[index].split('=')
-                  value = "" if value.nil?
-                end
+              if values
+                value = values[position]
+              elsif value && modifier == '*'
+                value = members[position]
               end
+            when ';', '?', '&'
+              # An exploded value is an associative array, even when its
+              # pairs repeat the variable's name, as an exploded list's do.
+              # A repeated key keeps its last value.
+              value = named[position]
             end
             if processor != nil && processor.respond_to?(:restore)
               value = processor.restore(name, value)
@@ -641,6 +697,89 @@ module Addressable
       else
         return nil
       end
+    end
+
+    ##
+    # The members of each exploded value of a default, +, #, / or .
+    # expression in a match. A member can be empty, so a joiner at the end of
+    # a value can be an empty member or the one before a later variable, and
+    # an empty value can be one empty member or none. Joined with the
+    # expression's joiner, the values must give the text the expression
+    # matched, so where the first choice doesn't, the others are tried.
+    #
+    # @param [String, nil] operator The expression's operator.
+    # @param [Array<String>] varspecs The expression's variables.
+    # @param [Array<String, nil>] values The variables' captures.
+    # @param [Integer] index The index of its first capture.
+    # @param [MatchData] matched The match.
+    # @param [String] text The URI.
+    #
+    # @return [Hash] The members, for each exploded variable's position.
+    def exploded_members(operator, varspecs, values, index, matched, text)
+      joiner = JOINERS.fetch(operator, ',')
+      exploded = varspecs.map { |varspec| varspec[VARSPEC, 2] == '*' }
+      # An empty list is undefined, and has no joiner before it.
+      valued = lambda do |at|
+        values[at] && !(exploded[at] && values[at].empty?)
+      end
+      members = {}
+      choices = {}
+      varspecs.each_index do |position|
+        next unless exploded[position] && values[position]
+        list = values[position].split(joiner, -1)
+        # Right after the leader, an empty value is one empty member.
+        if list.empty? && position == 0 && LEADERS.key?(operator)
+          list = ['']
+        end
+        # A later variable that starts right where this value ends has its
+        # joiner at the end of this one.
+        reached = matched.end(index + position + 1)
+        ((position + 1)...varspecs.size).each do |at|
+          next unless valued.call(at)
+          group = index + at + 1
+          list.pop if matched.begin(group) == reached && list.last == ''
+          break unless matched.end(group) == matched.begin(group)
+          reached = matched.end(group)
+        end
+        members[position] = list
+        # The other choices: up to one fewer empty member at the end for
+        # each later variable, or one empty member for an empty value.
+        whole = values[position].split(joiner, -1)
+        options = [list]
+        (0..[varspecs.size - position - 1, whole.size].min).each do |dropped|
+          next unless whole[(whole.size - dropped)..-1].all?(&:empty?)
+          options << whole[0, whole.size - dropped]
+        end
+        options << [''] if whole.empty?
+        choices[position] = options.uniq
+      end
+      present = values.each_index.select { |at| values[at] }
+      return members if present.empty? || choices.empty?
+      expected = text[
+        matched.begin(index + present.first + 1)...
+          matched.end(index + present.last + 1)
+      ]
+      joined = lambda do |chosen|
+        values.each_index.map do |at|
+          next nil unless values[at]
+          next values[at] unless exploded[at]
+          list = chosen[at]
+          list.empty? ? nil : list.join(joiner)
+        end.compact.join(joiner)
+      end
+      return members if joined.call(members) == expected
+      positions = choices.keys
+      count = positions.inject(1) { |product, at| product * choices[at].size }
+      # The choices are few for templates of the usual size; past that,
+      # the first one is kept rather than trying them all.
+      return members if count > 64
+      combos = positions.map { |at| choices[at] }
+      first, *rest = combos
+      first.product(*rest).each do |combo|
+        chosen = Hash[positions.zip(combo)]
+        return chosen if joined.call(chosen) == expected
+      end
+      members
     end
 
     ##
@@ -678,6 +817,28 @@ module Addressable
     # encoded automatically. Unicode normalization will be performed both
     # before and after sending the value to the transform method.
     #
+    # RFC 6570 doesn't define partial expansion, and it can't always give
+    # the same result as expanding every variable at once:
+    #
+    # * In an expression with several variables whose values are joined
+    #   with "," (<tt>{x,y}</tt>, <tt>{+x,y}</tt> and <tt>{#x,y}</tt>), there's
+    #   no way to write a "," that appears only if a missing variable is
+    #   later defined. The partial result assumes that missing variables
+    #   stay undefined: <tt>{x,y}</tt> with only <tt>x</tt> gives
+    #   <tt>1{y}</tt>, so expanding <tt>y</tt> later gives <tt>12</tt>, not
+    #   <tt>1,2</tt>.
+    # * In a form-style query (<tt>{?x,y}</tt>), the given variables come
+    #   first, so that the query still starts with "?" if a missing variable
+    #   is never given: <tt>{?x,y}</tt> with only <tt>y</tt> gives
+    #   <tt>?y=2{&x}</tt>. The query has the same pairs, in another order.
+    #
+    # The result is a template, not a URI, so <tt>#pattern</tt> can differ
+    # from <tt>#expand</tt> even when every variable is given: literals stay
+    # as written, rather than pct-encoded, and a "#" after the one that
+    # starts the fragment isn't encoded until the template is expanded. A
+    # missing variable's expression stays in the template, where
+    # <tt>#expand</tt> leaves it out.
+    #
     # @yield [name] Looks up a variable, when no mapping is given.
     # @yieldparam [String] name The variable's name.
     # @yieldreturn [Object] The variable's value, or <tt>nil</tt> if it's
@@ -686,6 +847,9 @@ module Addressable
     # @raise [TypeError] If the mapping isn't one of the types above.
     # @raise [ArgumentError] If both a mapping and a block are given, or
     #   neither.
+    # @raise [Addressable::Template::InvalidTemplateError]
+    #   If the template doesn't match the RFC 6570 grammar, e.g. an unclosed
+    #   expression or a stray <tt>}</tt>.
     #
     # @return [Addressable::Template] The partially expanded URI template.
     #
@@ -696,12 +860,12 @@ module Addressable
     #   #=> "http://example.com/1/{two}/"
     #
     #   Addressable::Template.new(
-    #     "http://example.com/{?one,two}/"
+    #     "http://example.com/{?one,two}"
     #   ).partial_expand({"one" => "1"}).pattern
-    #   #=> "http://example.com/?one=1{&two}/"
+    #   #=> "http://example.com/?one=1{&two}"
     #
     #   Addressable::Template.new(
-    #     "http://example.com/{?one,two,three}/"
+    #     "http://example.com/{?one,two,three}"
     #   ).partial_expand({"one" => "1", "three" => 3}).pattern
     #   #=> "http://example.com/?one=1{&two}&three=3"
     #
@@ -762,6 +926,9 @@ module Addressable
     # @raise [TypeError] If the mapping isn't one of the types above.
     # @raise [ArgumentError] If both a mapping and a block are given, or
     #   neither.
+    # @raise [Addressable::Template::InvalidTemplateError]
+    #   If the template doesn't match the RFC 6570 grammar, e.g. an unclosed
+    #   expression or a stray <tt>}</tt>.
     #
     # @return [Addressable::URI] The expanded URI template.
     #
@@ -823,7 +990,9 @@ module Addressable
     # Returns an Array of variables used within the template pattern.
     # The variables are listed in the Array in the order they appear within
     # the pattern.  Multiple occurrences of a variable within a pattern are
-    # not represented in this Array.
+    # not represented in this Array. An expression that doesn't match the
+    # RFC 6570 grammar, such as <tt>{!var}</tt> or <tt>{var:0}</tt>, has no
+    # variables to list.
     #
     # @return [Array] The variables present in the template's pattern.
     def variables
@@ -856,7 +1025,12 @@ module Addressable
     # and after it: `{42}` has `__42__`, and `{%41}` has `__%41__`.
     #
     # @return [Regexp] A regular expression which should match the template.
+    #
+    # @raise [Addressable::Template::InvalidTemplateError]
+    #   If the template doesn't match the RFC 6570 grammar, e.g. an unclosed
+    #   expression or a stray <tt>}</tt>.
     def to_regexp
+      check_expressions
       _, source = parse_template_pattern(pattern)
       Regexp.new(source)
     end
@@ -865,6 +1039,10 @@ module Addressable
     # Returns the source of the coerced `Regexp`.
     #
     # @return [String] The source of the `Regexp` given by {#to_regexp}.
+    #
+    # @raise [Addressable::Template::InvalidTemplateError]
+    #   If the template doesn't match the RFC 6570 grammar, e.g. an unclosed
+    #   expression or a stray <tt>}</tt>.
     #
     # @api private
     def source
@@ -875,6 +1053,10 @@ module Addressable
     # Returns the named captures of the coerced `Regexp`.
     #
     # @return [Hash] The named captures of the `Regexp` given by {#to_regexp}.
+    #
+    # @raise [Addressable::Template::InvalidTemplateError]
+    #   If the template doesn't match the RFC 6570 grammar, e.g. an unclosed
+    #   expression or a stray <tt>}</tt>.
     #
     # @api private
     def named_captures
@@ -916,7 +1098,8 @@ module Addressable
     def ordered_variable_defaults
       @ordered_variable_defaults ||= begin
         expansions, _ = parse_template_pattern(pattern)
-        expansions.flat_map do |capture|
+        # An expression with a reserved operator has no variables to list.
+        expansions.grep(VALID_EXPRESSION).flat_map do |capture|
           _, _, varlist = *capture.match(EXPRESSION)
           varlist.split(',').map do |varspec|
             varspec[VARSPEC, 1]
@@ -976,11 +1159,10 @@ module Addressable
         vars = [first_to_expand] + vars.reject {|varspec| varspec == first_to_expand}  if first_to_expand
       end
 
-      # An undefined variable adds nothing to a query, so it mustn't split the
-      # missing variables around it into expressions with "?" and "&".
-      if %w(? &).include?(operator)
-        vars = vars.select { |v| !given.call(v) || defined.call(v) }
-      end
+      # An undefined variable adds nothing, so it mustn't split the missing
+      # variables around it into separate expressions, which would lose the
+      # separator between them or repeat the operator's prefix.
+      vars = vars.select { |v| !given.call(v) || defined.call(v) }
 
       # Consecutive variables that are all given, or all missing, stay in one
       # expression, so that their separator is kept.
@@ -1027,8 +1209,13 @@ module Addressable
     def transform_partial_comma_runs(mapping, operator, runs, defined,
                                      processor, normalize_values)
       started = false
-      runs.inject("".dup) do |acc, (is_given, run)|
-        run_operator = started && operator == "#" ? "+" : operator
+      # Once a given variable is defined, a fragment expression's "#" is
+      # certain, so it comes first, and every run uses reserved expansion.
+      fragment = operator == "#" &&
+        runs.any? { |is_given, run| is_given && run.any?(&defined) }
+      result = fragment ? "#".dup : "".dup
+      runs.inject(result) do |acc, (is_given, run)|
+        run_operator = (started || fragment) && operator == "#" ? "+" : operator
         expression = "{#{run_operator}#{run.join(',')}}"
         if is_given
           # An empty string is defined, so it still takes a separator.
@@ -1359,7 +1546,8 @@ module Addressable
     # operator.
     #
     # @param [Hash, Array, String] value
-    #   Normalizes unicode keys and values with String#unicode_normalize (NFC)
+    #   Normalizes unicode keys and values to NFC, leaving a run of more than
+    #   30 combining marks as it is
     #
     # @return [Hash, Array, String] The normalized values
     def normalize_value(value)
@@ -1376,7 +1564,9 @@ module Addressable
         value = utf8_value(value)
         # Text that isn't valid UTF-8 can't be normalized; its bytes are
         # pct-encoded as they are.
-        value = value.unicode_normalize(:nfc) if value.valid_encoding?
+        if value.valid_encoding?
+          value = UnicodeNormalization.normalize(value, :nfc)
+        end
       end
       value
     end
@@ -1401,6 +1591,47 @@ module Addressable
         end
       end
       value.dup.force_encoding(Encoding::UTF_8)
+    end
+
+    ##
+    # Splits the text an expression matched among its variables, when
+    # more than one split would expand to it. RFC 6570 doesn't say which
+    # split to choose, so each variable, from the first, takes as much as it
+    # can: an exploded variable every member left, and any other variable
+    # one member, except that the last variable of a + or # expression,
+    # whose values may contain commas, takes the rest. A variable with
+    # nothing left is undefined. So {/a*,b} reads /x/y as a = ["x", "y"]
+    # and {/a,b*} reads /x/y/z as a = "x" and b = ["y", "z"].
+    #
+    # @return [Array, nil] Each variable's unparsed value, or nil for an
+    #   operator whose values aren't split by position, an expression that
+    #   repeats a name, or when the variables can't take every member.
+    def split_from_left(operator, varspecs, matched, index)
+      return nil unless [nil, '+', '#', '/', '.'].include?(operator)
+      # A name used twice must have one value; that isn't split here.
+      names = varspecs.map { |varspec| varspec[VARSPEC, 1] }
+      return nil if names.uniq.size < names.size
+      groups = ((index + 1)..(index + varspecs.size)).select do |group|
+        matched[group]
+      end
+      return nil if groups.empty?
+      joiner = JOINERS.fetch(operator, ',')
+      text = matched.string[matched.begin(groups.first)...matched.end(groups.last)]
+      members = text.split(joiner, -1)
+      members = [''] if members.empty?
+      last = varspecs.size - 1
+      values = varspecs.each_with_index.map do |varspec, position|
+        if members.empty?
+          nil
+        elsif varspec[VARSPEC, 2] == '*'
+          members.slice!(0..-1)
+        elsif position == last && (operator == '+' || operator == '#')
+          members.slice!(0..-1).join(joiner)
+        else
+          members.shift
+        end
+      end
+      members.empty? ? values : nil
     end
 
     ##
@@ -1473,6 +1704,148 @@ module Addressable
     end
 
     ##
+    # The pair that a ;, ? or & variable that isn't exploded can match: one
+    # of the names of the expression's variables that aren't exploded, then
+    # "=" and the value. A ; variable's empty value is written as the name
+    # alone. With processor patterns, each name's value is matched with its
+    # own variable's pattern.
+    #
+    # @param [String] operator The expression's operator.
+    # @param [Array<String>] varspecs The expression's varspecs.
+    # @param [Array<String, nil>] results The processor patterns, by varspec.
+    #
+    # @return [String, nil] The regular expression source, or nil if every
+    #   variable is exploded.
+    def named_pair_source(operator, varspecs, results)
+      choices = {}
+      varspecs.each_with_index do |varspec, position|
+        next if varspec[VARSPEC, 2] == '*'
+        name = varspec[VARSPEC, 1]
+        choices[name] = results[position] unless choices.key?(name)
+      end
+      return nil if choices.empty?
+      value = "#{UNRESERVED}*?"
+      # A longer name is tried first, so a name isn't taken for the start of
+      # a longer one.
+      choices = choices.sort_by { |name, _| -name.size }
+      if results.compact.empty?
+        names = choices.map { |name, _| named_variable_source(name) }
+        names = "(?:#{names.join('|')})"
+        if operator == ';'
+          "#{names}(?:=#{value})?"
+        else
+          "#{names}=#{value}"
+        end
+      else
+        pairs = choices.map do |name, result|
+          source = named_variable_source(name)
+          pair = "#{source}=(?:#{result || value})"
+          if operator == ';' &&
+              (result.nil? || Regexp.new("\\A(?:#{result})\\z") =~ "")
+            pair += "|#{source}"
+          end
+          pair
+        end
+        "(?:#{pairs.join('|')})"
+      end
+    end
+
+    ##
+    # A variable's name as ;, ? and & expansion writes it, as a regular
+    # expression source. Its pct-encoded triplets match in either case.
+    #
+    # @param [String] name The variable name.
+    #
+    # @return [String] The regular expression source.
+    def named_variable_source(name)
+      name.scan(/%[0-9A-Fa-f]{2}|[^%]+/).map do |part|
+        part.start_with?('%') ? "(?i:#{Regexp.escape(part)})" : Regexp.escape(part)
+      end.join
+    end
+
+    ##
+    # A variable's name with its pct-encoded triplets in upper case, so that
+    # names written with either case compare equal.
+    #
+    # @param [String] name The variable name.
+    #
+    # @return [String] The name.
+    def canonical_name(name)
+      name.gsub(/%[0-9A-Fa-f]{2}/) { |triplet| triplet.upcase }
+    end
+
+    ##
+    # The values of a ;, ? or & expression's variables. A pair with the name
+    # of one of the expression's variables that aren't exploded is that
+    # variable's, wherever it is, and an exploded variable gets the others.
+    # Each name is only given as many times as the expression has it.
+    #
+    # @param [String] operator The expression's operator.
+    # @param [Array<String>] varspecs The expression's varspecs.
+    # @param [Array<String, nil>] captures The text each variable matched.
+    # @param [Array<String, nil>] results The processor patterns, by varspec.
+    #
+    # @return [Array, nil] The value for each varspec, or nil if a name is
+    #   given too many times or a value doesn't match its pattern.
+    def named_values(operator, varspecs, captures, results)
+      places = {}
+      varspecs.each_with_index do |varspec, position|
+        next if varspec[VARSPEC, 2] == '*'
+        (places[canonical_name(varspec[VARSPEC, 1])] ||= []) << position
+      end
+      values = Array.new(varspecs.size)
+      taken = Hash.new(0)
+      give = lambda do |name, value|
+        key = canonical_name(name)
+        positions = places[key]
+        return false unless positions && taken[key] < positions.size
+        values[positions[taken[key]]] = value
+        taken[key] += 1
+        true
+      end
+      joiner = Regexp.escape(JOINERS[operator])
+      names = varspecs.reject { |varspec| varspec[VARSPEC, 2] == '*' }.map do |varspec|
+        named_variable_source(varspec[VARSPEC, 1])
+      end.uniq
+      # A pair starts after a joiner that one of the names follows.
+      pair_start = /#{joiner}(?=(?:#{names.join('|')})(?:=|#{joiner}|\z))/
+      varspecs.each_with_index do |varspec, position|
+        capture = captures[position]
+        # The run of pairs is in the first such variable's place, and the
+        # others match nothing.
+        next if capture.nil? || capture.empty? || varspec[VARSPEC, 2] == '*'
+        capture.split(pair_start).each do |pair|
+          name, value = pair.split('=', 2)
+          return nil unless give.call(name, value || "")
+        end
+      end
+      varspecs.each_with_index do |varspec, position|
+        capture = captures[position]
+        next if capture.nil? || varspec[VARSPEC, 2] != '*'
+        pairs = {}
+        claimed = false
+        capture.split(JOINERS[operator]).each do |pair|
+          key, value = pair.split('=', 2)
+          value ||= ""
+          # An empty member has no name, so it stays the exploded variable's.
+          positions = key && places[canonical_name(key)]
+          if positions
+            # A value in an exploded variable's place is checked against
+            # its own variable's pattern, as it is in its own place.
+            pattern = results[positions.first]
+            return nil if pattern && value !~ /\A(?:#{pattern})\z/
+            return nil unless give.call(key, value)
+            claimed = true
+          else
+            pairs[key] = value
+          end
+        end
+        values[position] = claimed && pairs.empty? ? nil : pairs
+      end
+      values
+    end
+
+    ##
     # The name of the regular expression group for a variable. A group name
     # can't start with a digit, which a variable name can (RFC 6570 section
     # 2.3), so such a name gets a leading ".". No variable name starts with
@@ -1530,25 +1903,139 @@ module Addressable
     #
     # @param [String] escaped_pattern The escaped URI template pattern.
     #
-    # @return [Array<Array>] For each expression, the <tt>MatchData</tt> of
-    #   the expression directly after it (or <tt>nil</tt>), and whether the
-    #   text after it could start with a comma.
+    # @return [Array<Array>] For each expression, the expression directly
+    #   after it (or <tt>nil</tt>), as an array of the expression, its
+    #   operator and its variable list, and whether the text after it could
+    #   start with a comma.
     def expression_followers(escaped_pattern)
-      expressions = escaped_pattern.to_enum(:scan, EXPRESSION).map do
-        Regexp.last_match
+      # StringScanner works in byte offsets; character offsets would make
+      # this quadratic for a pattern with non-ASCII characters.
+      scanner = StringScanner.new(escaped_pattern)
+      expressions = []
+      while scanner.skip_until(EXPRESSION)
+        finish = scanner.pos
+        expressions << [
+          [scanner[0], scanner[1], scanner[2]],
+          finish - scanner.matched_size,
+          finish
+        ]
       end
-      expressions.each_with_index.map do |current, index|
-        following = expressions[index + 1]
-        following = nil unless following && following.begin(0) == current.end(0)
-        # Expressions can match nothing, so look past any that can't start
-        # with a comma.
-        position = current.end(0)
-        comma = expressions[(index + 1)..-1].any? do |later|
-          break false unless later.begin(0) == position
-          position = later.end(0)
-          may_start_with_comma?(later[1], later[2])
+      # Expressions can match nothing, so the text after an expression could
+      # start with a comma if the expression directly after it could, or if
+      # the text after that one could. Working backwards, each answer comes
+      # from the next one, which keeps this linear for a long run of
+      # expressions.
+      followers = Array.new(expressions.size)
+      comma = false
+      (expressions.size - 1).downto(0) do |index|
+        current_end = expressions[index][2]
+        following, following_start, _ = expressions[index + 1]
+        if following && following_start == current_end
+          comma ||= may_start_with_comma?(following[1], following[2])
+        else
+          following = nil
+          comma = escaped_pattern.byteslice(current_end, 1) == ','
         end
-        [following, comma || escaped_pattern[position] == ',']
+        followers[index] = [following, comma]
+      end
+      followers
+    end
+
+    ##
+    # Whether a label expression's value can contain ".". Label expansion
+    # leaves a "." in a value as it is (RFC 6570 section 3.2.5), so where the
+    # value ends is only known where the expression is delimited by the start
+    # or end of the URI or by characters that can't be part of its expansion
+    # (section 1.4): a lone, unexploded variable, with a reserved character
+    # in the literal text since the previous expression, and a reserved
+    # character next, after any expressions that start with one when they
+    # aren't empty. A "#" counts only if a fragment can't have started
+    # before it, since expansion encodes a later one as "%23".
+    #
+    # @param [Integer] index The expression's index.
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    # @param [Array<TrueClass, FalseClass>] either_leader
+    #   Whether a fragment may have started before each expression.
+    # @param [Array<TrueClass, FalseClass>] either_literal
+    #   Whether a fragment may have started before each literal.
+    #
+    # @return [TrueClass, FalseClass]
+    def label_takes_dots?(index, expressions, literals, either_leader,
+                          either_literal)
+      _, operator, varlist = *expressions[index].match(EXPRESSION)
+      return false unless operator == '.' && varlist =~ VARSPEC && $2 != '*'
+      return false unless index == 0 || literals[index] =~ LABEL_DELIMITER
+      position = index + 1
+      while position < expressions.size && literals[position].empty?
+        operator = expressions[position][1]
+        return false unless "/?&;".include?(operator) ||
+          (operator == '#' && !either_leader[position])
+        position += 1
+      end
+      literal = literals[position]
+      return true if literal.empty?
+      literal[0] =~ LABEL_DELIMITER &&
+        !(literal[0] == '#' && either_literal[position]) ? true : false
+    end
+
+    ##
+    # Whether the text after an expression could start with a character.
+    #
+    # @param [Integer] index The expression's index.
+    # @param [String] character The character.
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    #
+    # @return [TrueClass, FalseClass]
+    def may_follow_with?(index, character, expressions, literals)
+      position = index + 1
+      loop do
+        literal = literals[position]
+        return literal.start_with?(character) unless literal.empty?
+        return false if position == expressions.size
+        operator = expressions[position][EXPRESSION, 1]
+        leader = LEADERS.fetch(operator, '')
+        if leader.empty?
+          return true if may_contain?(expressions[position], character)
+        elsif leader == character || (operator == '#' && character == '%')
+          return true
+        end
+        # The expression can match nothing.
+        position += 1
+      end
+    end
+
+    ##
+    # Whether what follows an expression always starts with a character that
+    # a + or # member can contain, other than a comma: literal text that
+    # does, after expressions that are empty or start with a leader, or with
+    # characters other than a comma. The URI can't end there.
+    #
+    # @param [Integer] index The expression's index.
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    #
+    # @return [TrueClass, FalseClass]
+    def members_follow?(index, expressions, literals)
+      position = index + 1
+      loop do
+        literal = literals[position]
+        unless literal.empty?
+          return literal =~ /\A#{RESERVED}/ && literal[0] != ',' ? true : false
+        end
+        return false if position == expressions.size
+        expression = expressions[position]
+        # A leader is a member's character. Without one, the expression can
+        # start with any character it can contain.
+        if LEADERS.fetch(expression[EXPRESSION, 1], '').empty?
+          return false if may_contain?(expression, ',')
+        end
+        # The expression can also be empty.
+        position += 1
       end
     end
 
@@ -1568,7 +2055,8 @@ module Addressable
     # Whether an expression, followed directly by another one, could only
     # match characters that the other one could also match, in any amount.
     #
-    # @param [MatchData] following The expression that follows.
+    # @param [Array] following
+    #   The expression that follows, its operator and its variable list.
     # @param [String, nil] operator The operator of the first expression.
     # @param [Array<String>] varspecs The varspecs of the first expression.
     #
@@ -1597,40 +2085,975 @@ module Addressable
     end
 
     ##
-    # Generates the <tt>Regexp</tt> that parses a template pattern.
+    # Whether an expression's expansion can contain a character.
+    #
+    # @param [String] expression The expression.
+    # @param [String] character The character.
+    #
+    # @return [TrueClass, FalseClass]
+    def may_contain?(expression, character)
+      # Any expansion can contain a pct-encoded triplet, and matching accepts
+      # a non-ASCII character as it is.
+      return true if character == '%' || character =~ LITERAL_ENCODE
+      contained_characters(expression).include?(character)
+    end
+
+    ##
+    # The characters of TEXT_CHARACTERS that an expression's expansion can
+    # contain.
+    #
+    # @param [String] expression The expression.
+    #
+    # @return [Array<String>]
+    def contained_characters(expression)
+      _, operator, varlist = *expression.match(EXPRESSION)
+      # A joiner only comes between values.
+      CONTAINED_CHARACTERS.fetch([operator, varlist =~ /[,*]/ ? true : false])
+    end
+
+    ##
+    # The characters of TEXT_CHARACTERS that any of some expressions'
+    # expansions can contain.
+    #
+    # @param [Array<String>] expressions The expressions.
+    #
+    # @return [Array<String>]
+    def characters_in(expressions)
+      # Expressions of the same kind share one set.
+      expressions.map { |expression| contained_characters(expression) }.
+        uniq(&:object_id).inject([], :|)
+    end
+
+    ##
+    # The characters of TEXT_CHARACTERS that match a regexp source for one
+    # character.
+    #
+    # @param [String] group The source.
+    #
+    # @return [Array<String>]
+    def group_characters(group)
+      GROUP_CHARACTERS.fetch(group) do
+        TEXT_CHARACTERS.select { |c| c =~ /\A#{group}\z/ }
+      end
+    end
+
+    ##
+    # Splits a template pattern into its expressions and the literal text
+    # around them, with the regular expression for each literal. Once a
+    # fragment may have started, expansion encodes a later "#" as "%23", so
+    # the literals and fragment expressions after that point match it either
+    # way. Reserved and fragment expansion may start a fragment.
     #
     # @param [String] pattern The URI template pattern.
-    # @param [#match] processor The template processor to use.
     #
-    # @return [Array, Regexp]
-    #   An array of expansion variables nad a regular expression which may be
-    #   used to parse a template pattern
-    def parse_new_template_pattern(pattern, processor = nil)
-      # Escape the literal text between the expressions. Once a fragment
-      # may have started, expansion encodes a later "#" as "%23", so the
-      # literals and fragment expressions after that point match it either
-      # way. Reserved and fragment expansion may start a fragment.
+    # @return [Array]
+    #   The pattern with its literals escaped, its expressions, its
+    #   literals (the text before each expression, and after the last one),
+    #   their regular expression sources, and whether a fragment may have
+    #   started before each expression and before each literal.
+    def template_parts(pattern)
       fragment = false
       either_leader = []
+      literals = []
+      either_literal = []
+      expressions = []
+      literal_sources = []
       escaped_pattern = map_literals(pattern) do |literal, expression|
+        literals << literal
+        either_literal << fragment
         source = literal_regexp(literal, fragment)
+        literal_sources << source
         fragment ||= literal.include?('#')
         if expression
+          expressions << expression
           either_leader << fragment
           fragment ||= expression =~ /\A\{[+#]/ ? true : false
         end
         source
       end
+      [escaped_pattern, expressions, literals, literal_sources, either_leader,
+       either_literal]
+    end
+
+    ##
+    # The characters such that text made of one can be put in front of an
+    # expression's value, so that the expression matches it and everything
+    # after it the same way.
+    #
+    # @param [String] expression The expression.
+    # @param [Array<String>] characters The characters to check.
+    #
+    # @return [Array<String>] Those of the characters that can.
+    def absorbed(expression, characters)
+      _, operator, varlist = *expression.match(EXPRESSION)
+      return [] unless operator.nil? || operator == '+'
+      varspecs = varlist.split(',')
+      exploded = varspecs.first[VARSPEC, 2] == '*'
+      # Text in front of a lone exploded value becomes part of its first
+      # member, or, with a comma, members of their own. A + member takes
+      # every character it can, so it couldn't end where it did, unless
+      # only unexploded variables follow it: the text up to its last comma
+      # then becomes members, and the rest becomes part of the next value.
+      return [] if exploded && !(operator.nil? && varspecs.size == 1) &&
+        !(varspecs.size > 1 &&
+          varspecs.drop(1).none? { |varspec| varspec[VARSPEC, 2] == '*' })
+      # The first of several + variables takes every character it can, or
+      # is skipped, so text in front of it would be taken past where the
+      # value ended.
+      return [] if operator == '+' && !exploded && varspecs.size > 1
+      group = group_characters(operator ? RESERVED : UNRESERVED).join
+      characters.select do |character|
+        if character == ',' && (exploded || varspecs.size > 1)
+          # A comma would end the first of several variables.
+          exploded
+        else
+          group.include?(character) || character == '%' ||
+            character =~ LITERAL_ENCODE
+        end
+      end
+    end
+
+    ##
+    # Whether an expression tries the places where it can end in order,
+    # nearest first, as a lone variable of the default, +, #, / or .
+    # operator does. In a block of such expressions, the first choice that
+    # lets literal text match ends the block as early as any choice can.
+    #
+    # @param [String] expression The expression.
+    #
+    # @return [TrueClass, FalseClass]
+    def ends_in_order?(expression)
+      _, operator, varlist = *expression.match(EXPRESSION)
+      [nil, '+', '#', '/', '.'].include?(operator) &&
+        varlist =~ VARSPEC && $2 != '*' ? true : false
+    end
+
+    # Characters that a template's text can contain, other than those that
+    # every expression can.
+    TEXT_CHARACTERS = (("!".."~").to_a - ["%"]).freeze
+    # The thread-local key of the cache for one template build.
+    BUILD_CACHE = :__addressable_template_build
+    # For each operator, including those RFC 6570 reserves, and whether the
+    # expression can join several values, the characters of TEXT_CHARACTERS
+    # that its expansion can contain.
+    CONTAINED_CHARACTERS = [nil, *"+#./;?&=,!@|".chars].
+      product([false, true]).each_with_object({}) do |(op, joins), table|
+        reserved = op == '+' || op == '#'
+        others = [LEADERS.fetch(op, ''),
+          joins ? JOINERS.fetch(op, ',') : '',
+          op && ";?&".include?(op) ? '=' : ''].join
+        table[[op, joins]] = TEXT_CHARACTERS.select do |character|
+          (reserved &&
+            character =~ /[#{Addressable::URI::CharacterClasses::RESERVED}]/) ||
+            character =~ /[#{Addressable::URI::CharacterClasses::UNRESERVED}]/ ||
+            others.include?(character)
+        end.freeze
+      end.freeze
+    # The characters of TEXT_CHARACTERS that an operator's value can contain.
+    GROUP_CHARACTERS = [RESERVED, UNRESERVED].each_with_object({}) do |group, table|
+      table[group] =
+        TEXT_CHARACTERS.select { |c| c =~ /\A#{group}\z/ }.freeze
+    end.freeze
+    private_constant :TEXT_CHARACTERS, :CONTAINED_CHARACTERS, :GROUP_CHARACTERS,
+      :BUILD_CACHE
+
+    ##
+    # Whether a regexp source is valid for the regular expression engine.
+    #
+    # @param [String] source The source.
+    #
+    # @return [TrueClass, FalseClass]
+    def valid_regexp?(source)
+      Regexp.new(source)
+      true
+    rescue RegexpError
+      false
+    end
+
+    ##
+    # A lookahead that checks the end of the URI once: where literal text is
+    # one character that nothing after it can contain, it's the last one in
+    # the URI, so what follows it there must match the rest of the template.
+    # Otherwise, a URI whose end doesn't match would be tried with every
+    # choice before it. The last such literal text is used, so that the
+    # rest is as short as possible.
+    #
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    # @param [Array<String>] literal_sources The regexp source of each literal.
+    # @param [Array<String>] expression_sources The regexp source of each
+    #   expression.
+    #
+    # @return [String, nil] The lookahead's source, or nil if there's none.
+    def tail_check(expressions, literals, literal_sources, expression_sources)
+      (expressions.size - 2).downto(0) do |index|
+        literal = literals[index + 1]
+        next unless literal.size == 1 && TEXT_CHARACTERS.include?(literal) &&
+          literal_sources[index + 1] == Regexp.escape(literal)
+        outside, final =
+          characters_after(index, expressions, literals, index + 2)
+        next unless (outside - final_characters(final)).include?(literal)
+        rest = ((index + 1)...expressions.size).map do |later|
+          expression_sources[later] + literal_sources[later + 1]
+        end.join
+        # The rest is matched again in the template's own regexp, so its
+        # groups don't capture here. The empty group keeps a group around a
+        # single repetition from warning that it's redundant.
+        rest = rest.gsub(/\(\?<(?![=!])[^>]*>/, '(?:(?:)')
+        source = "(?=(?:#{character_set([literal], true)}*+" \
+          "#{Regexp.escape(literal)})*+#{rest}\\z)"
+        return source if valid_regexp?("\\A#{source}")
+      end
+      nil
+    end
+
+    ##
+    # A lookahead that checks the end of the URI once, where the template
+    # ends with literal text and then an expression that starts with a
+    # leader its values can't contain, and that can contain the literal
+    # text's characters: the literal text must be followed by
+    # a match of the expression that ends the URI, after the first place
+    # where the literal text before it is. Otherwise, a URI whose end doesn't
+    # match would be tried with every choice before it. Since each match of
+    # the expression ends before the next leader, the check takes linear
+    # time.
+    #
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    # @param [Array<String>] literal_sources The regexp source of each literal.
+    # @param [Array<String>] expression_sources The regexp source of each
+    #   expression.
+    #
+    # @return [String, nil] The lookahead's source, or nil if there's none.
+    def ending_check(expressions, literals, literal_sources,
+                     expression_sources)
+      return nil if expressions.size < 2 || !literals.last.empty? ||
+        literals[-2].empty?
+      _, operator, varlist = *expressions.last.match(EXPRESSION)
+      leader = LEADERS[operator]
+      return nil unless leader
+      # A value's character or a joiner that's the leader would let the
+      # expression's matches overlap.
+      values = group_characters(operator == '#' ? RESERVED : UNRESERVED)
+      joiner = varlist =~ /[,*]/ ? JOINERS.fetch(operator, ',') : nil
+      return nil if values.include?(leader) || joiner == leader
+      # Otherwise, the expression's matches can't run past a place where the
+      # literal text is, and nothing is gained.
+      return nil unless (literals[-2].chars & TEXT_CHARACTERS).all? do |c|
+        may_contain?(expressions.last, c)
+      end
+      rest = expression_sources.last.gsub(/\(\?<(?![=!])[^>]*>/, '(?:(?:)')
+      earlier = (expressions.size - 2).downto(0).find do |index|
+        !literals[index].empty?
+      end
+      # The first place where the earlier literal text is.
+      first = earlier ? "(?>[\\s\\S]*?(?=#{literal_sources[earlier]}))" : ""
+      # Its parts are all parts of the template's own regexp, so unlike a
+      # lookbehind, it's always valid.
+      "(?=#{first}[\\s\\S]*?#{literal_sources[-2]}#{rest}\\z)"
+    end
+
+    ##
+    # Lookaheads for a template with a block of expressions that doesn't
+    # commit at the literal text after it. Without them, a URI that doesn't
+    # match would be tried with every way of dividing the text before that
+    # literal text among the block's values, each time matching the rest of
+    # the template again. Both only check what every match has:
+    #
+    # * The literal text after the first expression, in order. Each is
+    #   found at its first place after the one before, which is no later
+    #   than where any match has it.
+    # * After the literal text that follows the first block that doesn't
+    #   commit, the rest of the template, up to the end of the URI, from
+    #   some place where that literal text is. Each place is tried once.
+    #
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    # @param [Array<String>] literal_sources The regexp source of each literal.
+    # @param [Array<String>] expression_sources The regexp source of each
+    #   expression.
+    # @param [Array<Integer>] ends The indexes of the expressions that end
+    #   blocks.
+    #
+    # @return [String] The lookaheads' source, empty if there are none.
+    def open_block_checks(expressions, literals, literal_sources,
+                          expression_sources, ends)
+      open = (0...(expressions.size - 1)).find do |index|
+        !ends.include?(index) && !literals[index + 1].empty?
+      end
+      return "" unless open
+      # Each literal's place is found, and then matching moves past its first
+      # character, so that the next is found after it.
+      order = (1...literals.size).reject { |index| literals[index].empty? }.
+        map { |index| "(?>[\\s\\S]*?(?=#{literal_sources[index]}))[\\s\\S]" }
+      source = "(?=#{order.join})"
+      # Only an exploded value in the block gives it more ways to divide the
+      # text than the block's other checks bound, so only the order is
+      # checked otherwise, and only where the literal text after the block
+      # can be written two ways, as a "#" can be "%23": the block's values can
+      # then end at either form, and divide the text before it in every way.
+      start = (ends.select { |index| index < open }.max || -1) + 1
+      unless expressions[start..open].any? { |e| e[EXPRESSION, 2].include?('*') }
+        either = literal_sources[open + 1] != Regexp.escape(literals[open + 1])
+        return either && valid_regexp?("\\A#{source}") ? source : ""
+      end
+      # The rest is matched from every place where the literal text is, so
+      # it's checked only where matching itself would reach each of them: a
+      # template that starts with a lone + value, which can take anything.
+      # Where nothing before the literal text can contain its first
+      # character, it's at the first place where that character is, so the
+      # rest is matched only from there.
+      rest = ((open + 1)...expressions.size).map do |later|
+        expression_sources[later] + literal_sources[later + 1]
+      end.join.gsub(/\(\?<(?![=!])[^>]*>/, '(?:(?:)')
+      literal = literals[open + 1]
+      _, operator, varlist = *expressions.first.match(EXPRESSION)
+      varspecs = varlist.split(',')
+      # Otherwise, the rest is matched from each place that matching itself
+      # reaches: where the template starts with the block, with no literal
+      # text in it, and its first expression can match any text of its
+      # characters, with the others empty. Every place the block can reach,
+      # it reaches that way only if that expression can contain everything
+      # the others can.
+      absorbing = start == 0 && literals[1..open].all?(&:empty?) &&
+        (operator.nil? || operator == '+') &&
+        (varspecs.size == 1 || varlist.include?('*')) &&
+        (characters_in(expressions[0..open]) -
+          contained_characters(expressions.first)).empty?
+      if literal_sources[open + 1].start_with?(Regexp.escape(literal[0])) &&
+          TEXT_CHARACTERS.include?(literal[0]) &&
+          literals[0..open].none? { |text| text.include?(literal[0]) } &&
+          expressions[0..open].none? { |e| may_contain?(e, literal[0]) }
+        source += "(?=#{character_set([literal[0]], true)}*+" \
+          "#{literal_sources[open + 1]}#{rest}\\z)"
+      elsif absorbing
+        within = value_class(contained_characters(expressions.first))
+        source += "(?=#{literal_sources.first}#{within}*?" \
+          "#{literal_sources[open + 1]}#{rest}\\z)"
+      end
+      valid_regexp?("\\A#{source}") ? source : ""
+    end
+
+    ##
+    # The expressions after whose literal text a block ends, so that
+    # matching commits to the block's choices. A block ends after literal
+    # text where every expression in it tries its ends in order and the next
+    # value can take anything the block could, so the first choice that lets
+    # the literal text match is the one every later choice would also lead
+    # to.
+    #
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    # @param [Array<TrueClass, FalseClass>] empties
+    #   Whether each expression only matches nothing.
+    #
+    # @return [Array<Integer>] The expressions' indexes.
+    def block_ends(expressions, literals, empties)
+      ends = Set.new
+      # The characters that the block could match.
+      characters = []
+      # Whether every expression in the block ends in order.
+      ordered = true
+      expressions.each_with_index do |expression, index|
+        ordered &&= empties[index] || ends_in_order?(expression)
+        characters |= contained_characters(expression)
+        literal = literals[index + 1]
+        characters |= literal.chars
+        next if !ordered || literal.empty? || index + 1 == expressions.size
+        following = (index + 1...expressions.size).find do |later|
+          !empties[later]
+        end
+        next unless following && (following == index + 1 ||
+          literals[(index + 2)..following].all?(&:empty?))
+        next unless
+          (characters - absorbed(expressions[following], characters)).empty?
+        ends << index
+        characters = []
+        ordered = true
+      end
+      ends
+    end
+
+    ##
+    # Puts together the regular expression for a template from the sources
+    # for its literal text and its expressions.
+    #
+    # Matching goes left to right in blocks. A block ends after literal text
+    # where whatever the block could match, and that text, could also be put
+    # in front of the next value: the first choice that lets that text match
+    # is then the one that 2.9.x would end up with, since any later choice
+    # only moves text from the block to the next value. Matching commits to
+    # it, so that a URI that doesn't match isn't tried with every way of
+    # dividing it among the variables, which takes polynomial time on
+    # engines that don't memoize (MRI < 3.3, JRuby and TruffleRuby).
+    #
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    # @param [Array<String>] literal_sources The regexp source of each literal.
+    # @param [Array<String>] expression_sources The regexp source of each
+    #   expression.
+    # @param [Array<TrueClass, FalseClass>] empties
+    #   Whether each expression only matches nothing, because the one after
+    #   it takes whatever it could.
+    # @param [TrueClass, FalseClass] commit
+    #   Whether to commit to choices. With processor patterns, which can
+    #   match anything, every choice is kept open.
+    # @param [Array<Integer>] ends
+    #   The indexes of the expressions that end blocks, if already found.
+    #
+    # @return [String] The regular expression's source.
+    def assemble_regexp(expressions, literals, literal_sources,
+                        expression_sources, empties = [], commit = true,
+                        ends = nil)
+      regexp = "\\A".dup
+      if commit
+        # A URI with a character that nothing in the template can match is
+        # rejected before anything is tried. Otherwise, a choice that fails
+        # only there would be tried with every choice before it.
+        allowed = literals.join.chars | characters_in(expressions)
+        allowed = allowed.reject { |character| character =~ LITERAL_ENCODE }
+        regexp << "(?=(?:[#{allowed.map { |c| Regexp.escape(c) }.join}]|" \
+          "%[0-9A-Fa-f]{2}|[^\\x00-\\x7F])*+\\z)"
+        # The same goes for literal text that ends the template, which the
+        # URI must end with. It's checked behind the end, since a literal
+        # before \z in a lookahead keeps some engines from anchoring the
+        # match at the start; literal text that can be written more than one
+        # way can't be checked there, and isn't checked.
+        unless expressions.empty? || literals.last.empty?
+          ending = "(?=[\\s\\S]*+\\z(?<=#{literal_sources.last}))"
+          regexp << ending if valid_regexp?(ending)
+        end
+        tail = tail_check(expressions, literals, literal_sources,
+                          expression_sources)
+        regexp << tail if tail
+        last_value = ending_check(expressions, literals, literal_sources,
+                                  expression_sources)
+        regexp << last_value if last_value
+        ends ||= block_ends(expressions, literals, empties)
+        regexp << open_block_checks(expressions, literals, literal_sources,
+                                    expression_sources, ends)
+      end
+      regexp << literal_sources.first
+      ends ||= commit ? block_ends(expressions, literals, empties) : []
+      block = "".dup
+      expressions.each_index do |index|
+        block << expression_sources[index] << literal_sources[index + 1]
+        next unless ends.include?(index)
+        regexp << "(?>#{block})"
+        block = "".dup
+      end
+      "#{regexp}#{block}\\z"
+    end
+
+    ##
+    # The regexp source for a character class with a set of ASCII
+    # characters, pct-encoded triplets and non-ASCII characters.
+    #
+    # @param [Array<String>] characters The ASCII characters.
+    #
+    # @return [String]
+    def value_class(characters)
+      others = "[^\\x00-\\x7F]|%[a-fA-F0-9][a-fA-F0-9]"
+      return "(?:#{others})" if characters.empty?
+      "(?:#{character_set(characters)}|#{others})"
+    end
+
+    ##
+    # The regexp source for a set of ASCII characters.
+    #
+    # @param [Array<String>] characters The characters.
+    # @param [TrueClass, FalseClass] negated Whether to match any other one.
+    #
+    # @return [String]
+    def character_set(characters, negated = false)
+      "[#{negated ? '^' : ''}#{characters.map { |c| Regexp.escape(c) }.join}]"
+    end
+
+    ##
+    # The characters that literal text can be matched with: its own, and
+    # those of a non-ASCII character pct-encoded, in either case. (A "#"
+    # that can be "%23" is handled where its value ends.)
+    #
+    # @param [String] literal The literal text.
+    #
+    # @return [Array<String>]
+    def literal_characters(literal)
+      build_memo([:literal, literal]) { uncached_literal_characters(literal) }
+    end
+
+    ##
+    # Works out #literal_characters.
+    #
+    # @param (see #literal_characters)
+    #
+    # @return (see #literal_characters)
+    def uncached_literal_characters(literal)
+      literal.chars.flat_map do |character|
+        if character =~ LITERAL_ENCODE
+          hex = character.unpack('C*').map { |byte| '%02X' % byte }.join
+          [character, '%'] + hex.chars + hex.downcase.chars
+        else
+          [character]
+        end
+      end.uniq
+    end
+
+    ##
+    # The characters that nothing after an expression can contain, and the
+    # final literal text, if it's written only one way, which the URI ends
+    # with. Its characters are counted only where something else after the
+    # expression can contain them, since the URI's last characters are left
+    # for it.
+    #
+    # @param [Integer] index The expression's index.
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    # @param [Integer] first The index of the first literal text to count.
+    #
+    # @return [Array] The characters, and the final literal text or nil.
+    def characters_after(index, expressions, literals, first = index + 1)
+      suffixes = character_suffixes(expressions, literals)
+      # Past the last literal text, there's none to count.
+      texts = suffixes[:literals][first]
+      key = [:after, expressions.object_id, literals.object_id,
+             texts && texts.object_id,
+             suffixes[:expressions][index + 1].object_id,
+             first < literals.size]
+      build_memo(key) do
+        uncached_characters_after(index, expressions, literals, first)
+      end
+    end
+
+    ##
+    # Works out #characters_after.
+    #
+    # @param (see #characters_after)
+    #
+    # @return (see #characters_after)
+    def uncached_characters_after(index, expressions, literals, first)
+      later = literals[first..-1] || []
+      final = later.last
+      # A "#" can also be matched as "%23", so longer literal text with one
+      # isn't written only one way. A single character is left as the URI's
+      # last one either way.
+      final = nil unless final && !final.empty? &&
+        final.chars.all? { |c| TEXT_CHARACTERS.include?(c) } &&
+        (final.size == 1 || !final.include?('#'))
+      suffixes = character_suffixes(expressions, literals)
+      characters = suffixes[:literals][first] || []
+      characters |= literal_characters(later.last) if later.last && !final
+      outside = TEXT_CHARACTERS - characters -
+        (suffixes[:expressions][index + 1] || [])
+      final = nil if final && (final.chars & outside).empty?
+      [outside, final]
+    end
+
+    ##
+    # The characters of the final literal text, as #characters_after gives
+    # it.
+    #
+    # @param [String, nil] final The final literal text.
+    #
+    # @return [Array<String>]
+    def final_characters(final)
+      final ? final.chars.uniq : []
+    end
+
+    ##
+    # For each index, the characters that the expressions from there to the
+    # end can contain, and those of the literal text from there up to the
+    # last one. They're worked out once while a template is built, since
+    # each expression needs them.
+    #
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    #
+    # @return [Hash] The suffixes, as :expressions and :literals.
+    def character_suffixes(expressions, literals)
+      build_cached(:suffixes, expressions, literals) do
+        # Where a set adds nothing, the one after it is kept, so that
+        # positions with the same characters share one object.
+        widen = lambda do |sets, characters|
+          wider = characters | sets.first
+          sets.unshift(wider.size == sets.first.size ? sets.first : wider)
+        end
+        after = [[]]
+        expressions.reverse_each do |expression|
+          widen.call(after, contained_characters(expression))
+        end
+        texts = [[]]
+        literals[0...-1].reverse_each do |text|
+          widen.call(texts, literal_characters(text))
+        end
+        { expressions: after, literals: texts }
+      end
+    end
+
+    ##
+    # The characters that the template's literal text or any of its
+    # expressions can contain, worked out once while it's built.
+    #
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    #
+    # @return [Array<String>]
+    def allowed_characters(expressions, literals)
+      build_cached(:allowed, expressions, literals) do
+        literals.join.chars | characters_in(expressions)
+      end
+    end
+
+    ##
+    # A value worked out once while a template is built, for the build's
+    # own expressions and literals; outside a build, it's worked out each
+    # time.
+    #
+    # @param [Symbol] kind What the value is.
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals The pattern's literal text.
+    #
+    # @return [Object] The value.
+    def build_cached(kind, expressions, literals)
+      build_memo([kind, expressions.object_id, literals.object_id]) { yield }
+    end
+
+    ##
+    # A value worked out once per key while a template is built; outside a
+    # build, it's worked out each time. Long templates repeat the same
+    # expression in the same surroundings, so the key is what the value
+    # depends on, not the expression's index.
+    #
+    # @param [Array] key What the value depends on.
+    #
+    # @return [Object] The value.
+    def build_memo(key)
+      cache = Thread.current[BUILD_CACHE]
+      return yield unless cache
+      cache.fetch(key) { cache[key] = yield }
+    end
+
+    ##
+    # The regexp source that takes every character of a set up to the last
+    # one, possessively, leaving the URI's last characters for the final
+    # literal text.
+    #
+    # @param [Array<String>] value The characters the value can contain.
+    # @param [Array<String>] eaten The characters to take.
+    # @param [String, nil] final The final literal text.
+    # @param [Array<String>] endings Other regexp sources to take.
+    #
+    # @return [String] The source, empty if there's nothing to take.
+    def take_through(value, eaten, final, endings = [])
+      endings = endings.dup
+      kept = eaten & final_characters(final)
+      set = eaten - kept
+      endings.unshift(character_set(set)) unless set.empty?
+      unless kept.empty?
+        taken = kept.size == 1 ? Regexp.escape(kept.first) : character_set(kept)
+        before_final = final.size == 1 ? "(?!\\z)" : "(?=[\\s\\S]{#{final.size}})"
+        endings << "#{taken}#{before_final}"
+      end
+      return "" if endings.empty?
+      "(?:#{value_class(value - eaten)}*+(?:#{endings.join('|')}))*+"
+    end
+
+    ##
+    # The sets of characters that decide how the last value of an expression
+    # that literal text follows can skip the places where it can't end: the
+    # characters it can contain, the final character, the literal text's
+    # characters and its one character that nothing after it can contain,
+    # the characters that reject the URI once the value has started, and
+    # those it takes up front.
+    #
+    # @param [Integer] index The expression's index.
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    # @param [String] group
+    #   The regexp source for a character of the value, if not the
+    #   operator's.
+    #
+    # @return [Hash, nil] The sets, or nil if the value doesn't skip any.
+    def value_sets(index, expressions, literals, group = nil)
+      _, operator, varlist = *expressions[index].match(EXPRESSION)
+      return nil unless [nil, '+', '#', '/'].include?(operator)
+      return nil if varlist.split(',').last[VARSPEC, 2] == '*'
+      literal = literals[index + 1]
+      return nil if literal.empty?
+      group ||= operator == '+' || operator == '#' ? RESERVED : UNRESERVED
+      after = characters_after(index, expressions, literals, index + 2)
+      key = [:sets, expressions.object_id, literals.object_id, group,
+             after.object_id, literal]
+      build_memo(key) do
+        sets_after(group, literal, after, expressions, literals)
+      end
+    end
+
+    ##
+    # Works out #value_sets once the expression is known to have them.
+    #
+    # @param [String] group The regexp source for a character of the value.
+    # @param [String] literal The literal text after the expression.
+    # @param [Array] after What #characters_after gives for the expression.
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    #
+    # @return [Hash, nil] The sets, or nil if the value doesn't skip any.
+    def sets_after(group, literal, after, expressions, literals)
+      value = group_characters(group)
+      outside, final = after
+      # The final character can end the URI, so only taking characters up
+      # front may count it as one that nothing after can contain.
+      strict = outside - final_characters(final)
+      text = literal_characters(literal)
+      # A character of the literal text that nothing after it can contain.
+      last = text.size == 1 && literal.size == 1 && strict.include?(literal) ?
+        literal : nil
+      return nil if !last && !(text & strict).empty?
+      # Characters that nothing in the template can contain are rejected
+      # before matching.
+      allowed = allowed_characters(expressions, literals)
+      {
+        value: value, final: final, text: text, last: last,
+        guard: (strict - value - text) & allowed,
+        # Characters of longer final literal text are rejected only before
+        # the URI's last characters, which are left for it.
+        final_guard: final && final.size > 1 ?
+          ((outside & final_characters(final)) - value - text) & allowed : [],
+        eaten: (outside & value) - text
+      }
+    end
+
+    ##
+    # Whether each expression's last value can start in only a few places,
+    # so that looking ahead to the end of the URI from there costs linear
+    # time in all. The expression starts a block and no earlier variable in
+    # it is exploded, or literal text separates it from a lone variable that
+    # can, and takes up front each character that would make this value
+    # look ahead or take characters: this value then starts once where that
+    # one is empty, and otherwise only after the last such character.
+    #
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    # @param [Array<Integer>] ends The expressions that end blocks.
+    #
+    # @return [Array<TrueClass, FalseClass>]
+    def scanned_values(expressions, literals, ends)
+      scans = []
+      sets = Hash.new do |cache, index|
+        cache[index] = value_sets(index, expressions, literals)
+      end
+      expressions.each_with_index do |expression, index|
+        varspecs = expression[EXPRESSION, 2].split(',')
+        if varspecs[0...-1].any? { |varspec| varspec[VARSPEC, 2] == '*' }
+          scans << false
+        elsif index == 0 || ends.include?(index - 1)
+          scans << true
+        else
+          previous = expressions[index - 1][EXPRESSION, 2]
+          before = scans[index - 1] && !literals[index].empty? &&
+            previous =~ VARSPEC && $2 != '*' &&
+            sets[index - 1]
+          after = sets[index]
+          scans << (before && after ?
+            ((after[:guard] | after[:eaten]) - before[:eaten]).empty? : false)
+        end
+      end
+      scans
+    end
+
+    ##
+    # The regexp source for the last value of an expression that literal
+    # text follows, which tries the same values, in the same order, as the
+    # plain one, but skips those that can't let the rest of the URI match:
+    #
+    # * Nothing after the literal text can contain some characters, so the
+    #   value takes each of them that it can, up to the last one, and the
+    #   URI is rejected if it has one that the value can't take. When the
+    #   literal text is one such character, the value takes everything up to
+    #   the last place where it's written as it is.
+    # * After those, the next expression can take any characters that the
+    #   value could, and the literal text, up to a character that it can't.
+    #   Until then, the literal text's first place is the only one tried,
+    #   since if the rest doesn't match from there, it doesn't from a later
+    #   place either.
+    #
+    # Without this, a URI that doesn't match would be tried with the value
+    # ending at every place where the literal text is, matching the rest
+    # again each time, which takes polynomial time on engines that don't
+    # memoize (MRI < 3.3, JRuby and TruffleRuby).
+    #
+    # @param [Integer] index The expression's index.
+    # @param [Array<String>] expressions The pattern's expressions.
+    # @param [Array<String>] literals
+    #   The literal text before each expression, and after the last one.
+    # @param [Array<String>] literal_sources The regexp source of each literal.
+    # @param [Array<TrueClass, FalseClass>] empties
+    #   Whether each expression only matches nothing.
+    # @param [String] group
+    #   The regexp source for a character of the value, if not the
+    #   operator's.
+    # @param [TrueClass, FalseClass] scan
+    #   Whether the value can start in only a few places, so that looking
+    #   ahead to the end of the URI from there costs linear time in all.
+    #
+    # @return [String, nil] The source, or nil if the plain one is used.
+    def bounded_value(index, expressions, literals, literal_sources, empties,
+                      group = nil, scan = true)
+      sets = value_sets(index, expressions, literals, group)
+      return nil unless sets
+      following = (index + 1...expressions.size).find { |later| !empties[later] }
+      # The expression that follows directly, past any that only match
+      # nothing, if only empty literal text comes before it.
+      next_expression = following &&
+        literals[(index + 2)..following].all?(&:empty?) &&
+        expressions[following]
+      key = [:bounded, sets.object_id, scan, next_expression,
+             literal_sources[index + 1]]
+      build_memo(key) do
+        bounded_source(sets, scan, next_expression, literal_sources[index + 1])
+      end
+    end
+
+    ##
+    # Works out #bounded_value from the expression's value sets.
+    #
+    # @param [Hash] sets What #value_sets gives for the expression.
+    # @param [TrueClass, FalseClass] scan See #bounded_value.
+    # @param [String, nil] next_expression
+    #   The expression that follows directly, or nil if none does.
+    # @param [String] literal_source The regexp source of the literal text.
+    #
+    # @return [String] The source.
+    def bounded_source(sets, scan, next_expression, literal_source)
+      value, final, text, last, guard, eaten, final_guard =
+        sets.values_at(:value, :final, :text, :last, :guard, :eaten,
+                       :final_guard)
+      unless scan
+        # Only the literal text's first place in each stretch is tried.
+        final = last = nil
+        guard = eaten = final_guard = []
+      end
+      source = "".dup
+      if !final_guard.empty?
+        source << "(?=#{character_set(guard | final_guard, true)}*+" \
+          "[\\s\\S]{0,#{final.size}}\\z)"
+      elsif !guard.empty?
+        source << "(?=#{character_set(guard, true)}*+\\z)"
+      end
+      repeated = last && value.include?(last)
+      rest = value - eaten - [last]
+      escaped = Regexp.escape(last) if last
+      endings = repeated ? ["#{escaped}(?=[^#{escaped}]*#{escaped})"] : []
+      source << take_through(value - [last], eaten, final, endings)
+      # Nothing after the literal text can contain its character, so the
+      # literal text is at or after the last place where it's written as it
+      # is.
+      source << "(?:#{value_class(rest)}*+(?=#{escaped}))?+" if last
+      tail = value - eaten - [last]
+      if repeated
+        # The value ends before the last one, or takes it, and the literal
+        # text is pct-encoded after it.
+        source << "(?:#{escaped}#{take_through(value - [last], eaten, final)})??"
+      end
+      if next_expression &&
+          !last && (text - absorbed(next_expression, text)).empty?
+        stops = tail - absorbed(next_expression, tail)
+        within = value_class(tail - stops)
+        first = "(?>#{within}*?(?=#{literal_source}))"
+        source << (stops.empty? ? first :
+          "(?:(?>#{within}*+#{character_set(stops)}))*?#{first}")
+      else
+        source << "#{value_class(tail)}*?"
+      end
+      source
+    end
+
+    ##
+    # Generates the <tt>Regexp</tt> that parses a template pattern.
+    #
+    # Where it's known whether the regular expression engine matches a
+    # regexp in linear time (MRI 3.2 and later, TruffleRuby), the one that keeps
+    # every choice open is used when it does, since the engine then can't
+    # backtrack catastrophically, and its rewrites to commit to choices
+    # could keep the engine from matching in linear time. Both give the same
+    # values.
+    #
+    # @param [String] pattern The URI template pattern.
+    # @param [#match] processor The template processor to use.
+    # @param [Array<Array>] patterns
+    #   The processor's pattern for each variable, if already known.
+    # @param [TrueClass, FalseClass] commit
+    #   Whether to commit to choices, if not decided by the patterns.
+    #
+    # @return [Array, Regexp]
+    #   An array of expansion variables nad a regular expression which may be
+    #   used to parse a template pattern
+    def parse_new_template_pattern(pattern, processor = nil, patterns = nil,
+                                   commit = nil)
+      # Values that several steps need for each expression are worked
+      # out once per build, in a cache only this thread sees.
+      owner = Thread.current[BUILD_CACHE].nil?
+      Thread.current[BUILD_CACHE] = {} if owner
+      escaped_pattern, raw_expressions, literals, literal_sources,
+        either_leader, either_literal = template_parts(pattern)
+      dotted_labels = raw_expressions.each_index.map do |index|
+        label_takes_dots?(
+          index, raw_expressions, literals, either_leader, either_literal
+        )
+      end
 
       expansions = []
+      # How many expressions name each variable.
+      naming = Hash.new(0)
+      raw_expressions.each do |expression|
+        expression[EXPRESSION, 2].split(',').map do |varspec|
+          varspec[VARSPEC, 1]
+        end.uniq.each { |name| naming[name] += 1 }
+      end
       # Processor patterns can match anything, so they get 2.9.0's choices.
       plain_processor = !(processor && processor.respond_to?(:match))
       followers = expression_followers(escaped_pattern)
+      patterns ||= raw_expressions.map do |expansion|
+        expansion[EXPRESSION, 2].split(',').map do |varspec|
+          plain_processor ? nil : processor.match(varspec[VARSPEC, 1])
+        end
+      end
+      # Where a processor gives a variable its own pattern, the choices
+      # before it can't be judged from the operators, so every choice is
+      # kept open, as in 2.9.0.
+      commit = !patterns.flatten.any? if commit.nil?
+      # Where the engine matches the regexp that keeps every choice open in
+      # linear time, it's used, since committing can keep the engine from
+      # doing so.
+      if commit && LINEAR_TIME_CHECKED
+        open = parse_new_template_pattern(pattern, processor, patterns, false)
+        return open if linear_time?(open[1])
+      end
+      # Whether each expression only matches nothing, because the one after
+      # it takes whatever it could.
+      empties = raw_expressions.each_index.map do |index|
+        following = followers[index].first
+        _, operator, varlist = *raw_expressions[index].match(EXPRESSION)
+        plain_processor && following &&
+          absorbed_by?(following, operator, varlist.split(',')) ? true : false
+      end
+      ends = commit ? block_ends(raw_expressions, literals, empties) : []
+      scans = commit ? scanned_values(raw_expressions, literals, ends) : []
 
       # Create a regular expression that captures the values of the
       # variables in the URI.
-      regexp_string = escaped_pattern.gsub( EXPRESSION ) do |expansion|
-
+      expression_sources = raw_expressions.map do |expansion|
         index = expansions.size
         expansions << expansion
         _, operator, varlist = *expansion.match(EXPRESSION)
@@ -1640,22 +3063,49 @@ module Addressable
         end
         joiner = Regexp.escape(JOINERS.fetch(operator, ','))
         varspecs = varlist.split(',')
-        results = varspecs.map do |varspec|
-          name = varspec[VARSPEC, 1]
-          processor && processor.respond_to?(:match) ? processor.match(name) : nil
-        end
+        results = patterns[index]
+        # A ;, ? or & variable that isn't exploded is written as its own
+        # name, so a pair in its place can only have the name of one of the
+        # expression's variables that aren't exploded. Matching gives each
+        # pair to its variable afterwards.
+        named = NAMED_OPERATORS.include?(operator) &&
+          named_pair_source(operator, varspecs, results)
         # Without processor patterns, any variable in the expression can take
         # the characters that an earlier variable leaves, which lets the
         # variables after the first one have fewer choices below.
         plain = results.compact.empty?
         explodes = varspecs.map { |varspec| varspec[VARSPEC, 2] == '*' }
         first_explode = explodes.index(true)
+        scan = scans[index]
+        # A name used in another expression too takes the first value it's
+        # given, so a choice skipped below might be the one that gives the
+        # value it gets.
+        shared = varspecs.any? do |varspec|
+          naming[varspec[VARSPEC, 1]] > 1
+        end
+        first_named = explodes.index(false)
         not_after_value =
           "(?<![#{Addressable::URI::CharacterClasses::UNRESERVED}])" \
           "(?<![^\\x00-\\x7F])"
+        # A lookahead that skips the expression's empty choice where it
+        # can't lead to a match.
+        empty_guard = nil
         combined = varspecs.each_with_index.map do |varspec, position|
           _, name, modifier = *varspec.match(VARSPEC)
           name = capture_name(name)
+
+          if named && modifier != '*'
+            # The pairs of the variables that aren't exploded are matched
+            # as one run, in any order, by the first of them, so each name
+            # is written once however many variables the expression has.
+            # The others match nothing, and matching gives each pair to its
+            # variable afterwards.
+            if position == first_named
+              next "(?<#{name}>#{named}(?:#{joiner}#{named})*)?"
+            else
+              next "(?<#{name}>)"
+            end
+          end
 
           result = results[position]
           if result
@@ -1669,7 +3119,13 @@ module Addressable
             when '/'
               "#{ UNRESERVED }*?"
             when '.'
-              "#{ UNRESERVED.gsub('\.', '') }*?"
+              if dotted_labels[index]
+                # Nothing after the value can continue it, so it takes every
+                # character up to the delimiter.
+                "#{ UNRESERVED }*+"
+              else
+                "#{ UNRESERVED.gsub('\.', '') }*?"
+              end
             when ';'
               # The same strings, tried in the same order, as 2.9.0's
               # "U*=?U*?", but a name without "=" can only match one way.
@@ -1710,20 +3166,40 @@ module Addressable
               if operator == ';'
                 "(?<#{name}>)"
               elsif modifier != '*' && varspec == varspecs.last
-                "(?<#{name}>#{RESERVED_NO_COMMA}*?)?"
+                bounded = commit && position == varspecs.size - 1 &&
+                  bounded_value(index, raw_expressions, literals,
+                                literal_sources, empties, RESERVED_NO_COMMA,
+                                scan)
+                "(?<#{name}>#{bounded || "#{RESERVED_NO_COMMA}*?"})?"
               else
                 # 2.9.0 skipped the variable when it couldn't be empty.
                 "(?:(?<#{name}>)(?!#{RESERVED_NO_COMMA}))?"
               end
             elsif plain && modifier == '*' && explodes[(position + 1)..-1].any? &&
-                (operator.nil? || operator == '/' || operator == '.')
+                (operator.nil? || operator == '/' || operator == '.') &&
+                !may_follow_with?(index, JOINERS.fetch(operator, ','),
+                                  raw_expressions, literals)
               # Exploded values were tried shortest first, and a later
               # exploded variable can match whatever this one leaves, so once
               # a split fails, every split where this variable is longer
               # fails too. Of the values tried, only the leading joiners are
-              # shorter than every value tried before them.
-              "(?<#{name}>(?:#{joiner})*)"
-            elsif plain && position > 0 && explodes[position - 1] &&
+              # shorter than every value tried before them. It takes every
+              # leading joiner, so that they aren't divided with the later
+              # variables. That's only when what follows the expression can't
+              # start with a joiner, which would end it earlier. Giving one
+              # back never helps then, so where choices are kept open, the
+              # joiners are taken greedily instead, which an engine that
+              # matches in linear time can do without backtracking.
+              "(?<#{name}>(?:#{joiner})*#{commit ? '+' : ''})"
+            elsif plain && modifier == '*' && position < varspecs.size - 1 &&
+                explodes.count(true) == 1 &&
+                (operator.nil? || operator == '/' || operator == '.')
+              # The later variables can't contain a joiner, so this takes
+              # whole members that a joiner ends, fewest first, and the later
+              # variables divide what's after them. A run of characters
+              # without a joiner isn't divided two ways.
+              "(?<#{name}>(?:#{group}#{joiner})*?)"
+            elsif plain && explodes[0...position].any? && !shared &&
                 (operator == '?' || operator == '&')
               # Whatever this variable could match after an exploded one,
               # that one already tried matching itself, unless it couldn't:
@@ -1736,10 +3212,49 @@ module Addressable
               # variable's run of characters with this one never gave a
               # different result, so this one may only start after that run.
               "(?<#{name}>(?:#{not_after_value}#{value || group})?)"
+            elsif commit && modifier == '*' &&
+                position == varspecs.size - 1 &&
+                (operator == '+' || operator == '#') &&
+                members_follow?(index, raw_expressions, literals)
+              # Each member takes every character it can, so the value can
+              # only end before a comma, a character it can't contain or the
+              # end of the URI, and never before what follows it.
+              "(?<#{name}>(?!))?"
             elsif modifier == '*'
-              "(?<#{name}>#{value})?"
+              through = ""
+              if commit && plain && scan && varspecs.size == 1 &&
+                  literals[index + 1].empty? &&
+                  index < raw_expressions.size - 1 &&
+                  [nil, '/', '.', '+', '#'].include?(operator)
+                # Another expression follows the value directly, and nothing
+                # after it can contain some characters the value can, so it
+                # takes each of them up to the last one first. Without this,
+                # the later expressions would divide the text before the
+                # last one in every way first.
+                member = if operator == '+' || operator == '#'
+                  RESERVED_NO_COMMA
+                else
+                  group.sub(/\*[?+]\z/, '')
+                end
+                characters = group_characters(member) |
+                  [JOINERS.fetch(operator, ',')]
+                outside, final =
+                  characters_after(index, raw_expressions, literals)
+                through = take_through(
+                  characters, characters & outside, final
+                )
+                # Without the value, nothing could take them.
+                kept = final_characters(final)
+                taken = characters & outside
+                unless taken.empty?
+                  rest = final && !(taken & kept).empty? ?
+                    "[\\s\\S]{0,#{final.size}}" : ""
+                  empty_guard = "(?=#{character_set(taken, true)}*+#{rest}\\z)"
+                end
+              end
+              "(?<#{name}>#{through}#{value})?"
             elsif varspecs.size > 1 && (operator == '+' || operator == '#') &&
-                  varspec != varspecs.last
+                  position < varspecs.size - 1
               "(?<#{name}>#{RESERVED_NO_COMMA}*+)?"
             elsif plain && position < varspecs.size - 1 &&
                   (operator.nil? || operator == '/' || operator == '.')
@@ -1748,6 +3263,10 @@ module Addressable
               # value that could change the result is the whole run up to the
               # next joiner.
               "(?<#{name}>(?:#{group}(?=#{joiner}))??)"
+            elsif commit && position == varspecs.size - 1 &&
+                (bounded = bounded_value(index, raw_expressions, literals,
+                                         literal_sources, empties, nil, scan))
+              "(?<#{name}>#{bounded})?"
             else
               "(?<#{name}>#{group})?"
             end
@@ -1755,8 +3274,31 @@ module Addressable
         end
         following, comma_follows = followers[index]
         single = varspecs.size == 1 && varspecs.first[VARSPEC, 2] != '*'
-        if plain_processor && following &&
-            absorbed_by?(following, operator, varspecs)
+        last_group = case operator
+                     when '+', '#' then "#{RESERVED}*?"
+                     when nil, '/' then "#{UNRESERVED}*?"
+                     when '.'
+                       "#{UNRESERVED.gsub('\.', '')}*?" unless dotted_labels[index]
+                     end
+        if commit && plain && last_group && following &&
+            following[1].nil? && varspecs.last[VARSPEC, 2] != '*'
+          # Values were tried shortest first, and the next expression can
+          # take any run of unreserved characters at its start, and of
+          # commas too if it has an exploded variable, so the last value
+          # only needs to end after a character that the next expression
+          # couldn't take.
+          no_comma = following[2].include?('*') ? "(?<!,)" : ""
+          # Nothing after the value can contain some characters, so it
+          # takes each of them up to the last one first.
+          value_characters = group_characters(last_group.chomp('*?'))
+          outside, final = characters_after(index, raw_expressions, literals)
+          through = scan ? take_through(
+            value_characters, value_characters & outside, final
+          ) : ""
+          combined[-1] = "(?<#{capture_name(varspecs.last[VARSPEC, 1])}>" \
+            "|#{through}#{last_group}#{not_after_value}#{no_comma})?"
+        end
+        if empties[index]
           # Each expression tried its empty alternative first. When the next
           # one follows it directly and can match anything it could, followed
           # by anything the next one could match on its own, every other
@@ -1775,16 +3317,13 @@ module Addressable
         elsif plain && varspecs.size > 1 &&
             (operator == '+' || operator == '#') &&
             !comma_follows &&
-            varspecs.none? { |varspec| varspec[VARSPEC, 2] == '*' } &&
-            !varspecs[0...-1].include?(varspecs.last)
+            varspecs.none? { |varspec| varspec[VARSPEC, 2] == '*' }
           # 2.9.0 tried each value with the joiner after it first, then the
           # value on its own, then skipping the variable, and every other
           # choice gave a value to a later variable that an earlier one had
           # already been tried with. A variable after a skipped one is
-          # skipped too. Stopping before a joiner is left out, so this is
-          # only used when no joiner can follow the expression. As in 2.9.0,
-          # a variable is the last one if its varspec is the same as the
-          # last varspec.
+          # skipped too. Stopping before a joiner is left out, so this is only
+          # used when no joiner can follow the expression.
           nested = varspecs[0...-1].reverse.inject("") do |inner, varspec|
             "(?:(?<#{capture_name(varspec[VARSPEC, 1])}>" \
               "#{RESERVED_NO_COMMA}*+)" \
@@ -1794,12 +3333,41 @@ module Addressable
         else
           combined = combined.join("#{joiner}?")
         end
-        "(?:|#{leader}#{combined})"
+        "(?:#{empty_guard}|#{leader}#{combined})"
       end
 
-      # Ensure that the regular expression matches the whole URI.
-      regexp_string = "\\A#{regexp_string}\\z"
-      return expansions, Regexp.new(regexp_string)
+      regexp_string = assemble_regexp(
+        raw_expressions, literals, literal_sources, expression_sources,
+        empties, commit, ends
+      )
+      return expansions, Regexp.new(regexp_string), patterns
+    ensure
+      Thread.current[BUILD_CACHE] = nil if owner
+    end
+
+    # MRI 3.2 memoizes a match, so that it takes linear time, unless the
+    # regexp has a lookaround, an atomic group, a possessive quantifier or a
+    # backreference, but can't say so. Later versions and TruffleRuby can.
+    MEMOIZES_WITHOUT_LOOKAROUNDS =
+      RUBY_ENGINE == 'ruby' && RUBY_VERSION.start_with?('3.2.')
+    UNMEMOIZED = /\(\?(?:[=!>]|<[=!])|[*+?}]\+|\\[1-9k]/
+    LINEAR_TIME_CHECKED =
+      Regexp.respond_to?(:linear_time?) || MEMOIZES_WITHOUT_LOOKAROUNDS
+    private_constant :MEMOIZES_WITHOUT_LOOKAROUNDS, :UNMEMOIZED,
+      :LINEAR_TIME_CHECKED
+
+    ##
+    # Whether the regular expression engine matches a regexp in linear time.
+    #
+    # @param [Regexp] regexp The regexp.
+    #
+    # @return [TrueClass, FalseClass]
+    def linear_time?(regexp)
+      if Regexp.respond_to?(:linear_time?)
+        Regexp.linear_time?(regexp)
+      else
+        regexp.source !~ UNMEMOIZED
+      end
     end
 
   end

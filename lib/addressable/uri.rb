@@ -19,6 +19,7 @@
 
 require "addressable/version"
 require "addressable/idna"
+require "addressable/unicode_normalization"
 require "public_suffix"
 
 ##
@@ -62,6 +63,9 @@ module Addressable
 
     module NormalizeCharacterClasses
       HOST = /[^#{CharacterClasses::HOST}]/
+      # A registered name has no ":", "[" or "]": those only delimit an IP
+      # literal and the port.
+      REG_NAME = /[^#{CharacterClasses::UNRESERVED + CharacterClasses::SUB_DELIMS}]/
       UNRESERVED = /[^#{CharacterClasses::UNRESERVED}]/
       PCHAR = /[^#{CharacterClasses::PCHAR}]/
       SCHEME = /[^#{CharacterClasses::SCHEME}]/
@@ -95,7 +99,11 @@ module Addressable
       FIRST_SEGMENT = /\A[^\/]*/
       BARE_PERCENT = /%(?![0-9A-Fa-f]{2})/
       TRIPLET = /%[0-9A-Fa-f]{2}/
-      SPLIT_TRIPLETS = /(%[0-9A-Fa-f]{2})/
+      # NFC turns U+037E GREEK QUESTION MARK into ";", the only character
+      # it turns into a reserved one. A delimiter isn't equivalent to the
+      # text it came from, so U+037E is left out of NFC.
+      NFC_DELIMITER = /(\u037E)/
+      SPLIT_TRIPLETS_AND_DELIMITER = /(%[0-9A-Fa-f]{2}|\u037E)/
 
       ##
       # Normalizes a query's name=value pair, keeping "=" encoded in the
@@ -135,6 +143,8 @@ module Addressable
     end
 
     SLASH = '/'
+    IP_LITERAL = /\A\[.*\]\z/m
+    private_constant :IP_LITERAL
     EMPTY_STR = ''
 
     URIREGEX = /^(([^:\/?#]+):)?(\/\/([^\/?#]*))?([^?#]*)(\?([^#]*))?(#(.*))?$/
@@ -154,6 +164,21 @@ module Addressable
       "ldap" => 389,
       "prospero" => 1525
     }.freeze
+
+    # The largest port, the largest integer the platform stores without a
+    # bignum. A port is an Integer, and on a Ruby built without GMP,
+    # converting a long run of digits takes time quadratic in its length, so
+    # a longer one is rejected before it's converted. Rubies before 2.5
+    # don't have RbConfig::LIMITS, so it's worked out from the word size.
+    LARGEST_PORT = begin
+      require "rbconfig/sizeof"
+      RbConfig::LIMITS["FIXNUM_MAX"]
+    rescue LoadError, NameError
+      nil
+    end || (1 << (0.size * 8 - 2)) - 1
+    # The schemes of PORT_MAPPING run over TCP or UDP, whose ports are 16-bit.
+    LARGEST_TRANSPORT_PORT = 65535
+    private_constant :LARGEST_PORT, :LARGEST_TRANSPORT_PORT
 
     ##
     # Returns a URI object based on the parsed string.
@@ -294,7 +319,8 @@ module Addressable
         uri[offset[0]...offset[1]] = new_authority
       end
       parsed = self.parse(uri)
-      if parsed.scheme =~ /^[^\/?#\.]+\.[^\/?#]+$/
+      if parsed.scheme =~ /^[^\/?#\.]+\.[^\/?#]+$/ ||
+          (parsed.scheme =~ /\Alocalhost\z/i && parsed.path =~ /\A\d+(?:\/|\z)/)
         parsed = self.parse(hints[:scheme] + "://" + uri)
       end
       if parsed.path.include?(".")
@@ -536,10 +562,16 @@ module Addressable
           "got #{return_type.inspect}"
       end
 
-      result = uri.gsub(/%[0-9a-f]{2}/i) do |sequence|
+      encoding = uri.encoding
+      # A decoded byte on its own may not be a valid character, so the
+      # result is built from the string's bytes and given its encoding once.
+      # A string that can't be searched as it is raises as it did, from
+      # gsub on the string itself.
+      source = encoding.ascii_compatible? && uri.valid_encoding? ? uri.b : uri
+      result = source.gsub(/%[0-9a-f]{2}/i) do |sequence|
         c = sequence[1..3].to_i(16).chr
-        c.force_encoding(sequence.encoding)
-        leave_encoded.include?(c) ? sequence : c
+        c.force_encoding(encoding)
+        leave_encoded.include?(c) ? sequence : c.force_encoding(source.encoding)
       end
 
       result.force_encoding(Encoding::UTF_8)
@@ -638,17 +670,17 @@ module Addressable
       upcase_encoded = keep_percent ? "" : leave_encoded
       unencoded = self.unencode_component(component, String, leave_encoded)
       begin
-        normalized = if keep_percent
-          # Composing a triplet's last hex digit with a combining mark that
-          # follows it would break the triplet, so only the text between
-          # triplets is normalized.
-          unencoded.split(NormalizeByPosition::SPLIT_TRIPLETS).map.
-            with_index do |part, index|
-            index.odd? ? part : part.unicode_normalize(:nfc)
-          end.join
+        # Composing a triplet's last hex digit with a combining mark that
+        # follows it would break the triplet, so only the text between
+        # triplets is normalized, and U+037E is left as it is.
+        split = if keep_percent
+          NormalizeByPosition::SPLIT_TRIPLETS_AND_DELIMITER
         else
-          unencoded.unicode_normalize(:nfc)
+          NormalizeByPosition::NFC_DELIMITER
         end
+        normalized = unencoded.split(split).map.with_index do |part, index|
+          index.odd? ? part : UnicodeNormalization.normalize(part, :nfc)
+        end.join
         encoded = self.encode_component(
           normalized,
           character_class,
@@ -758,7 +790,8 @@ module Addressable
       components.each do |key, value|
         if value != nil
           begin
-            components[key] = value.to_str.unicode_normalize(:nfc)
+            components[key] =
+              UnicodeNormalization.normalize(value.to_str, :nfc)
           rescue ArgumentError
             # Likely a malformed UTF-8 character, skip unicode normalization
             components[key] = value.to_str
@@ -1198,16 +1231,40 @@ module Addressable
 
       @normalized_host ||= begin
         if !self.host.strip.empty?
-          result = ::Addressable::IDNA.to_ascii(
-            URI.unencode_component(self.host.strip.downcase)
-          )
-          if result =~ /[^\.]\.$/
+          host = self.host.strip.downcase
+          unencoded = URI.unencode_component(host)
+          # Bytes that aren't valid UTF-8 can't be converted to a domain
+          # name, so they stay pct-encoded. So does a host IDNA rejects: it
+          # can't be resolved as a domain name, but it's still a valid host
+          # (RFC 3987, section 3.1). Only its ASCII letters are lowercased.
+          result = if unencoded.valid_encoding?
+            # The host is decoded once. A "%" that decoding gives is a
+            # percent sign in the name, so it's written as "%25" again,
+            # where normalizing below would read it as part of a triplet.
+            # Decoded letters are lowercased too, as "%41" gives "A".
+            begin
+              ::Addressable::IDNA.to_ascii(unencoded.downcase).gsub('%', '%25')
+            rescue *::Addressable::IDNA::CONVERSION_ERRORS
+              raise if ::Addressable::IDNA.strict_mode
+              self.host.strip.tr("A-Z", "a-z")
+            end
+          else
+            host
+          end
+          if result =~ /[^\.]\.\z/
             # Single trailing dots are unnecessary.
             result = result[0...-1]
           end
+          # Only an IP literal keeps its ":", "[" and "]". In a registered
+          # name they stay pct-encoded, or they would be read as a port or
+          # an IP literal when the normalized URI is parsed again.
           result = Addressable::URI.normalize_component(
             result,
-            NormalizeCharacterClasses::HOST
+            if IP_LITERAL =~ self.host
+              NormalizeCharacterClasses::HOST
+            else
+              NormalizeCharacterClasses::REG_NAME
+            end
           )
           result
         else
@@ -1497,12 +1554,24 @@ module Addressable
         raise InvalidURIError, "Invalid encoding in port"
       end
 
+      # A large Integer is rejected before it's written out as digits.
+      if new_port.is_a?(Integer) && new_port > LARGEST_PORT
+        raise InvalidURIError, "Port number too large"
+      end
+
       if new_port != nil && !(new_port.to_s =~ /\A\d+\z/)
         raise InvalidURIError,
           "Invalid port number: #{new_port.inspect}"
       end
 
-      @port = new_port.to_s.to_i
+      digits = new_port.to_s.sub(/\A0+/, EMPTY_STR)
+      largest = LARGEST_PORT.to_s
+      if digits.size > largest.size ||
+          (digits.size == largest.size && digits > largest)
+        raise InvalidURIError, "Port number too large"
+      end
+
+      @port = digits.to_i
       @port = nil if @port == 0
 
       # Reset dependent values
@@ -1847,17 +1916,40 @@ module Addressable
       self.query = buffer.chop
     end
 
+    # Characters that can end or split an HTTP request line: control
+    # characters and space.
+    #
+    # RFC 3986 leaves other characters out of a URI too, such as
+    # non-ASCII text, '"', '{', '|', '^', and the brackets in a query like
+    # "ids[]=1". Those are left as written. They can't end the request
+    # line, servers commonly accept them, and encoding them would change
+    # request targets that work today: a server that maps paths to keys
+    # without decoding them, such as S3, would get a different key, and a
+    # signature over the path and query as written (an HTTP message
+    # signature, for example) would no longer match the request line.
+    # For the same reason, the path and query aren't normalized here;
+    # callers who want that can use normalize.request_uri.
+    REQUEST_TARGET_UNSAFE = /[\x00-\x20\x7F]/n
+    private_constant :REQUEST_TARGET_UNSAFE
+
     ##
     # The HTTP request URI for this URI.  This is the path and the
-    # query string.
+    # query string, with control characters and spaces percent-encoded so
+    # that it can't end or split the request line. Every other character is
+    # left as written.
     #
     # @return [String] The request URI required for an HTTP request.
     def request_uri
       return nil if self.absolute? && self.scheme !~ /^https?$/i
-      return (
+      target = (
         (!self.path.empty? ? self.path : SLASH) +
         (self.query ? "?#{self.query}" : EMPTY_STR)
       )
+      bytes = target.b
+      return target if bytes !~ REQUEST_TARGET_UNSAFE
+      bytes.gsub(REQUEST_TARGET_UNSAFE) do |character|
+        format("%%%02X", character.ord)
+      end.force_encoding(target.encoding)
     end
 
     ##
@@ -2592,6 +2684,12 @@ module Addressable
         raise InvalidURIError,
           "Absolute URI missing hierarchical segment: '#{self.to_s}'"
       end
+      if self.port != nil && self.port > LARGEST_TRANSPORT_PORT &&
+          URI.port_mapping.key?(self.normalized_scheme)
+        raise InvalidURIError,
+          "Port number out of range for #{self.normalized_scheme}: " +
+          "#{self.port}"
+      end
       if self.host == nil
         if self.port != nil ||
             self.user != nil ||
@@ -2610,14 +2708,77 @@ module Addressable
           "Cannot have a path with two leading slashes " +
           "without an authority set: '#{self.to_s}'"
       end
-      unreserved = CharacterClasses::UNRESERVED
-      sub_delims = CharacterClasses::SUB_DELIMS
-      if !self.host.nil? && (self.host =~ /[<>{}\/\\\?\#\@"[[:space:]]]/ ||
-          (self.host[/^\[(.*)\]$/, 1] != nil && self.host[/^\[(.*)\]$/, 1] !~
-          Regexp.new("^[#{unreserved}#{sub_delims}:]*$")))
+      if !self.host.nil? && self.host =~ /[<>{}\/\\\?\#\@"[[:space:]]]/
         raise InvalidURIError, "Invalid character in host: '#{self.host.to_s}'"
       end
+      if !self.host.nil? && self.host =~ /[\[\]]/ && !ip_literal?(self.host)
+        raise InvalidURIError,
+          "Brackets in a host must enclose an IPv6 address or an IPvFuture " +
+          "literal: '#{self.host.to_s}'"
+      end
+      # Outside an IP literal, a colon would be read as the port delimiter
+      # when the URI is serialized and parsed again.
+      if !self.host.nil? && self.host.include?(":") && self.host[0] != "["
+        raise InvalidURIError,
+          "A colon in a host must be inside the brackets of an IP literal: " +
+          "'#{self.host.to_s}'"
+      end
+      # These would end the userinfo early, or split it, when the URI is
+      # serialized and parsed again. A backslash ends it for browsers, which
+      # read it as a slash. An @ is left alone: the last @ ends the userinfo,
+      # so it reads the same once serialized.
+      if !self.user.nil? && self.user =~ /[\/?#\[\]\\:]/
+        raise InvalidURIError, "Invalid character in user: '#{self.user}'"
+      end
+      if !self.password.nil? && self.password =~ /[\/?#\[\]\\]/
+        raise InvalidURIError, "Invalid character in password"
+      end
       return nil
+    end
+
+    # Parts of an IP-literal, from RFC 3986, section 3.2.2.
+    IPV6_PIECE = /\A[0-9A-Fa-f]{1,4}\z/
+    DEC_OCTET = "(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+    IPV4_ADDRESS = /\A#{DEC_OCTET}(?:\.#{DEC_OCTET}){3}\z/
+    IPV_FUTURE = /\A[vV][0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+\z/
+    private_constant :IPV6_PIECE, :DEC_OCTET, :IPV4_ADDRESS, :IPV_FUTURE
+
+    ##
+    # Whether a host is an IP-literal from RFC 3986, section 3.2.2: an IPv6
+    # address or an IPvFuture literal, in brackets.
+    #
+    # @param [String] host The host to check.
+    #
+    # @return [TrueClass, FalseClass]
+    def ip_literal?(host)
+      inner = host[/\A\[([^\[\]]*)\]\z/, 1]
+      return false if inner.nil?
+      inner =~ IPV_FUTURE ? true : ipv6_address?(inner)
+    end
+
+    ##
+    # Whether a string is an IPv6address from RFC 3986, section 3.2.2: eight
+    # groups of up to four hex digits, where "::" stands for one or more
+    # groups of zeros and an IPv4 address can stand for the last two groups.
+    #
+    # @param [String] address The string to check.
+    #
+    # @return [TrueClass, FalseClass]
+    def ipv6_address?(address)
+      halves = address.split("::", -1)
+      return false if halves.empty? || halves.size > 2
+      halves = halves.map { |half| half.empty? ? [] : half.split(":", -1) }
+      groups = 0
+      last = halves.last
+      if last.last && last.last.include?(".")
+        return false unless last.last =~ IPV4_ADDRESS
+        halves[-1] = last[0...-1]
+        groups = 2
+      end
+      pieces = halves.flatten
+      return false unless pieces.all? { |piece| piece =~ IPV6_PIECE }
+      groups += pieces.size
+      halves.size == 2 ? groups <= 7 : groups == 8
     end
 
     ##

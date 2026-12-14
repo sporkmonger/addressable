@@ -1207,6 +1207,147 @@ describe Addressable::URI, "when parsed with an internationalized host " +
   end
 end
 
+describe Addressable::URI, "when parsed with a host with characters " +
+    "nameprep maps to nothing" do
+  it "should drop them when normalized" do
+    uri = Addressable::URI.parse("http://in%C2%ADter%E2%80%8Bnal.example/")
+    expect(uri.normalized_host).to eq("internal.example")
+    expect(uri).to eq(Addressable::URI.parse("http://internal.example/"))
+  end
+
+  it "should display an A-label of only such characters as it is" do
+    uri = Addressable::URI.parse("http://xn--zug.example/")
+    expect(uri.display_uri.to_s).to eq("http://xn--zug.example/")
+  end
+
+  [
+    "http://%E2%80%8B/",
+    "http://%E2%80%8B.internal.example/",
+    "http://%C2%AD%E2%80%8D/x"
+  ].each do |input|
+    it "should not normalize #{input} to an empty label" do
+      expect(Addressable::URI.parse(input).normalize.to_s).to eq(input)
+    end
+  end
+end
+
+describe Addressable::URI, "when parsed with a host IDNA rejects" do
+  # Rejected by every backend: a label is empty after nameprep. The rejected
+  # label stays pct-encoded. libidn1 and libidn2 still convert the others,
+  # the pure-Ruby backend keeps the whole host (unless
+  # Addressable::IDNA.strict_mode is on).
+  per_label = Addressable::IDNA.backend != Addressable::IDNA::Pure
+  [
+    ["http://%E2%80%8B.example/", "%E2%80%8B.example"],
+    ["http://\u200B.example/", "%E2%80%8B.example"],
+    ["http://b%C3%BCcher.%E2%80%8B.example/",
+      per_label ? "xn--bcher-kva.%E2%80%8B.example" : "b%C3%BCcher.%E2%80%8B.example"],
+    ["http://%E2%80%8B.EXAMPLE:8080/", "%E2%80%8B.example"],
+    ["http://%e2%80%8b.\u00C4/",
+      per_label ? "%E2%80%8B.xn--4ca" : "%E2%80%8B.%C3%A4"]
+  ].each do |input, host|
+    it "keeps the host of #{input.inspect} pct-encoded" do
+      uri = Addressable::URI.parse(input)
+      expect(uri.normalized_host).to eq(host)
+      expect(uri.normalize.host).to eq(host)
+    end
+
+    it "keeps the rejected label of #{input.inspect} pct-encoded in #display_uri" do
+      uri = Addressable::URI.parse(input)
+      expect(uri.display_uri.host).to start_with("%E2%80%8B.").or include(".%E2%80%8B.")
+    end
+
+    it "compares #{input.inspect} without raising" do
+      uri = Addressable::URI.parse(input)
+      expect(uri === input).to eq(true)
+      expect(uri === "http://example/").to eq(false)
+      expect(Addressable::URI.parse("http://example/") === input).to eq(false)
+      expect(uri).to eq(Addressable::URI.parse(uri.normalize.to_s))
+    end
+  end
+
+  # Each backend rejects some hosts the other accepts.
+  [
+    "http://a\uFFFD.example/",
+    "http://a\uE000.example/",
+    "http://xn--\u00E9.example/",
+    "http://%D7%90a%D7%91.example/",
+    "http://x" + ("\u4E00" * 300) + ".example/",
+    "foo://a\uFFFD.example/"
+  ].each do |input|
+    it "normalizes #{input[0, 40].inspect} without raising" do
+      uri = Addressable::URI.parse(input)
+      decoded = Addressable::URI.unencode_component(uri.host.downcase)
+      rejected = begin
+        Addressable::IDNA.to_ascii(decoded)
+        false
+      rescue *Addressable::IDNA::CONVERSION_ERRORS
+        true
+      end
+      expect { uri.normalize }.not_to raise_error
+      if rejected
+        expect(uri.normalized_host).to eq(
+          Addressable::URI.encode_component(decoded, /[^a-z0-9\-.]/)
+        )
+        expect(uri.display_uri.to_s).to eq(uri.normalize.to_s)
+      end
+    end
+  end
+end
+
+describe Addressable::URI, "when parsed with a host with a label that " +
+    "breaks the bidi rule" do
+  it "should keep it pct-encoded when normalized" do
+    [
+      "http://example%D7%90.test/",
+      "http://example%d7%90.TEST/",
+      "http://example" + [0x5D0].pack("U") + ".test/"
+    ].each do |input|
+      uri = Addressable::URI.parse(input)
+      expect(uri.normalized_host).to eq("example%D7%90.test")
+      expect(uri.normalize.to_s).to eq("http://example%D7%90.test/")
+      expect(uri.display_uri.to_s).to eq("http://example%D7%90.test/")
+    end
+  end
+
+  it "should display its A-label as it is" do
+    uri = Addressable::URI.parse("http://xn--example-c5i.test/")
+    expect(uri.display_uri.to_s).to eq("http://xn--example-c5i.test/")
+  end
+end
+
+describe Addressable::URI, "when parsed with a host whose pct-encoded " +
+    "bytes aren't valid UTF-8" do
+  [
+    ["http://%c3.%a9/", "%C3.%A9", "http://%C3.%A9/"],
+    ["http://a%A9b/x", "a%A9b", "http://a%A9b/x"],
+    ["//%FF%FE", "%FF%FE", "//%FF%FE"]
+  ].each do |input, host, normalized|
+    it "keeps the bytes pct-encoded in #normalized_host for #{input}" do
+      expect(Addressable::URI.parse(input).normalized_host).to eq(host)
+    end
+
+    it "keeps the bytes pct-encoded in #normalize for #{input}" do
+      expect(Addressable::URI.parse(input).normalize.to_s).to eq(normalized)
+    end
+
+    it "keeps the bytes pct-encoded in #display_uri for #{input}" do
+      expect(Addressable::URI.parse(input).display_uri.to_s).to eq(normalized)
+    end
+
+    it "can be frozen for #{input}" do
+      uri = Addressable::URI.parse(input)
+      expect(uri.freeze).to be_frozen
+      expect(uri.normalized_host).to eq(host)
+    end
+  end
+
+  it "still converts a host that is valid UTF-8" do
+    uri = Addressable::URI.parse("http://%C3%A9.example/")
+    expect(uri.normalized_host).to eq("xn--9ca.example")
+  end
+end
+
 describe Addressable::URI, "when created with a host with a backslash" do
   it "should raise an error" do
     expect do
@@ -2053,8 +2194,8 @@ describe Addressable::URI, "when parsed from " +
   end
 
   it "should have the correct password after assignment" do
-    @uri.password = "#secret@123!"
-    expect(@uri.password).to eq("#secret@123!")
+    @uri.password = "%23secret@123!"
+    expect(@uri.password).to eq("%23secret@123!")
     expect(@uri.normalized_password).to eq("%23secret%40123%21")
     expect(@uri.user).to eq("")
     expect(@uri.normalize.to_s).to eq("http://:%23secret%40123%21@example.com/")
@@ -2544,7 +2685,46 @@ describe Addressable::URI, "when assigned an origin" do
   end
 end
 
-# Section 5.1.2 of RFC 2616
+describe Addressable::URI, "#request_uri" do
+  it "percent-encodes line breaks and spaces" do
+    uri = Addressable::URI.parse("http://example.com/a b?q=x\r\nX-Injected: 1")
+    expect(uri.request_uri).to eq("/a%20b?q=x%0D%0AX-Injected:%201")
+  end
+
+  it "percent-encodes other control characters" do
+    uri = Addressable::URI.parse("http://example.com/a\x00\tb?c\x1Fd\x7F")
+    expect(uri.request_uri).to eq("/a%00%09b?c%1Fd%7F")
+  end
+
+  it "percent-encodes control characters set through the setters" do
+    uri = Addressable::URI.parse("http://example.com/")
+    uri.path = "/a\nb"
+    uri.query = "x y"
+    expect(uri.request_uri).to eq("/a%0Ab?x%20y")
+  end
+
+  it "leaves the path and query unchanged" do
+    uri = Addressable::URI.parse("http://example.com/a b?q=x\r\ny")
+    uri.request_uri
+    expect(uri.path).to eq("/a b")
+    expect(uri.query).to eq("q=x\r\ny")
+  end
+
+  it "leaves every other character as written" do
+    target = "/~user/%7euser/a/../b/./caf%C3%A9/caf\u00E9/cafe\u0301/a|b{c}^d" \
+      "?ids[]=1&t=01%3A00&a=%2C+b&q=%zz&r=\"x\""
+    uri = Addressable::URI.parse("http://example.com#{target}")
+    expect(uri.request_uri).to eq(target)
+  end
+
+  it "keeps bytes that aren't valid UTF-8" do
+    uri = Addressable::URI.parse("http://example.com/a b?\xFF x".b)
+    expect(uri.request_uri).to eq("/a%20b?\xFF%20x".b)
+    expect(uri.request_uri.encoding).to eq(Encoding::BINARY)
+  end
+end
+
+# Section 3.2.1 of RFC 9112
 describe Addressable::URI, "when parsed from " +
     "'HTTP://www.w3.org/pub/WWW/TheProject.html'" do
   before do
@@ -2668,7 +2848,6 @@ describe Addressable::URI, "when assigning IPv6 address" do
 
   it "should not allow to set bare IPv6 address as host" do
     uri = Addressable::URI.parse("http://[::1]/")
-    skip "not checked"
     expect do
       uri.host = '3ffe:1900:4545:3:200:f8ff:fe21:67cf'
     end.to raise_error(Addressable::URI::InvalidURIError)
@@ -2706,6 +2885,139 @@ describe Addressable::URI, "when parsing IPvFuture addresses" do
     expect do
       Addressable::URI.parse("http://[v0.<invalid>]/")
     end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+end
+
+describe Addressable::URI, "when parsing a host in brackets" do
+  [
+    "::", "::1", "1::", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7::",
+    "::2:3:4:5:6:7:8", "1::8", "FE80::A", "fe80::200:f8ff:fe21:67cf",
+    "::ffff:127.0.0.1", "::1.2.3.4", "1:2:3:4:5:6:1.2.3.4",
+    "64:ff9b::192.0.2.33", "::255.255.255.255",
+    "v1.x", "V1.x", "vF.fe80::a", "v1.a-._~!$&'()*+,;=:"
+  ].each do |literal|
+    it "accepts the IP literal [#{literal}] and strips the brackets in " +
+        "#hostname" do
+      uri = Addressable::URI.parse("http://[#{literal}]:8080/")
+      expect(uri.host).to eq("[#{literal}]")
+      expect(uri.hostname).to eq(literal)
+      expect(uri.port).to eq(8080)
+    end
+  end
+
+  [
+    # Names and IPv4 addresses, which RFC 3986 doesn't allow in brackets
+    "127.0.0.1", "localhost", "example.com", "127.1", "2130706433",
+    "0x7f.1", "",
+    # Malformed IPv6 addresses
+    "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7:8::",
+    "::1:2:3:4:5:6:7:8", "1::2::3", ":::", ":1", "1:", "1:::2",
+    "12345::", "::g", "::1.2.3", "::1.2.3.256", "::01.2.3.4",
+    "1.2.3.4::", "1:2:3:4:5:6:7:1.2.3.4", "::1.2.3.4:1",
+    # Malformed IPvFuture literals
+    "v.x", "v1.", "v1x", "vg.x", "v1.x/y", "v1.%41",
+    # Zone identifiers, from RFC 6874, which isn't supported
+    "fe80::1%25en0"
+  ].each do |literal|
+    it "raises for [#{literal}], which isn't an IP literal" do
+      expect do
+        Addressable::URI.parse("http://[#{literal}]/")
+      end.to raise_error(Addressable::URI::InvalidURIError)
+    end
+  end
+
+  [
+    "example[.]com", "[::1]x", "x[::1]", "[::1", "::1]", "[[::1]]",
+    "[::1][::2]"
+  ].each do |host|
+    it "raises for brackets that don't enclose the whole host, " +
+        "as in #{host}" do
+      expect do
+        Addressable::URI.new(scheme: "http", host: host)
+      end.to raise_error(Addressable::URI::InvalidURIError)
+    end
+  end
+
+  it "raises when parsing a URI whose host is a name in brackets" do
+    expect do
+      Addressable::URI.parse("http://[localhost]:8080/path")
+    end.to raise_error(Addressable::URI::InvalidURIError, /\[localhost\]/)
+  end
+
+  it "raises when setting the host to a name in brackets, and leaves the " +
+      "URI unchanged" do
+    uri = Addressable::URI.parse("http://example.com/")
+    expect do
+      uri.host = "[127.0.0.1]"
+    end.to raise_error(Addressable::URI::InvalidURIError)
+    expect(uri.to_s).to eq("http://example.com/")
+  end
+
+  it "raises when setting the hostname to a name in brackets" do
+    uri = Addressable::URI.parse("http://example.com/")
+    expect do
+      uri.hostname = "[localhost]"
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises when setting the hostname to a value with a colon that " +
+      "isn't an IPv6 address" do
+    uri = Addressable::URI.parse("http://example.com/")
+    expect do
+      uri.hostname = "example.com:8080"
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises when setting the authority to one with a name in brackets" do
+    uri = Addressable::URI.parse("http://example.com/")
+    expect do
+      uri.authority = "user@[127.0.0.1]:8080"
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises when joining a reference whose host is a name in brackets" do
+    expect do
+      Addressable::URI.join("http://example.com/", "//[localhost]/")
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "still normalizes an IPv6 host" do
+    uri = Addressable::URI.parse("HTTP://[FE80::A]:80/")
+    expect(uri.normalize.to_s).to eq("http://[fe80::a]/")
+  end
+
+  # A pct-encoded bracket in a registered name is part of the name, so it
+  # stays pct-encoded: decoded, it would make the normalized host a
+  # malformed IP literal.
+  {
+    "http://a%5Db.example/" => "http://a%5Db.example/",
+    "http://a%5Bb%5D.example/" => "http://a%5Bb%5D.example/",
+    "http://A%5bB%5d.example/" => "http://a%5Bb%5D.example/",
+    "http://xn--mn%5Dchen-n2a.example/" => "http://xn--mn%5Dchen-n2a.example/"
+  }.each do |input, normalized|
+    it "keeps the brackets in #{input} pct-encoded when normalizing" do
+      uri = Addressable::URI.parse(input)
+      expect(uri.normalize.to_s).to eq(normalized)
+      expect(uri.display_uri.to_s).to eq(normalized)
+      expect(Addressable::URI.parse(normalized).normalize.to_s).to eq(
+        normalized
+      )
+    end
+  end
+
+  it "checks a long host in brackets in linear time" do
+    [
+      "[" + "1:" * 50_000 + "1]", "[" + "a" * 100_000 + "]",
+      "[v1." + "a" * 100_000 + "/]", "[" + "::" * 50_000 + "]",
+      "[::" + "1." * 50_000 + "]"
+    ].each do |host|
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      expect do
+        Addressable::URI.new(scheme: "http", host: host)
+      end.to raise_error(Addressable::URI::InvalidURIError)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      expect(elapsed).to be < 1
+    end
   end
 end
 
@@ -3347,6 +3659,50 @@ describe Addressable::URI, "when normalizing pct-encoded reserved characters" do
   it_normalizes("http://example.com/?q%3D\u0338", "http://example.com/?q%3D%CC%B8")
   it_normalizes("http://example.com/e%CC%81%2F\u00E9", "http://example.com/%C3%A9%2F%C3%A9")
 
+  # NFC would turn U+037E GREEK QUESTION MARK into ";", a delimiter, so
+  # U+037E is left as it is.
+  it_normalizes(
+    "http://example.com/a%CD%BEb?c=1%CD%BEd=2#e%CD%BEf",
+    "http://example.com/a%CD%BEb?c=1%CD%BEd=2#e%CD%BEf"
+  )
+  it_normalizes(
+    "http://example.com/a\u037Eb?c=1\u037Ed=2#e\u037Ef",
+    "http://example.com/a%CD%BEb?c=1%CD%BEd=2#e%CD%BEf"
+  )
+  it_normalizes("http://example.com/?a=%CD%BE;", "http://example.com/?a=%CD%BE%3B",
+    "http://example.com/?a=%CD%BE;")
+  it_normalizes("http://example.com/%CD%BE\u0301", "http://example.com/%CD%BE%CC%81")
+  it_normalizes("http://example.com/a%CD%BE%FF", "http://example.com/a%CD%BE%FF")
+  it_normalizes("http://example.com/\u1FEF\u212A", "http://example.com/%60K")
+
+  it "leaves U+037E out of NFC with any character class" do
+    expect(Addressable::URI.normalize_component("a%CD%BEb", "a-z;")).to eq(
+      "a%CD%BEb"
+    )
+    expect(Addressable::URI.normalize_component("a%CD%BEb", "a-z;", "/")).to eq(
+      "a%CD%BEb"
+    )
+    expect(Addressable::URI.normalize_component("a\u037E%41", /[^a-zA-Z;%]/, "%")).to eq(
+      "a%CD%BEA"
+    )
+  end
+
+  it "makes no reserved character with NFC" do
+    reserved = ":/?#[]@!$&'()*+,;="
+    made = (0x80..0x10FFFF).reject { |c| (0xD800..0xDFFF).cover?(c) }.
+      map { |c| c.chr(Encoding::UTF_8) }.
+      reject { |c| c.unicode_normalized?(:nfc) }.
+      select { |c| reserved.include?(c.unicode_normalize(:nfc)) }
+    expect(made).not_to be_empty
+    made.each do |c|
+      encoded = c.bytes.map { |byte| "%%%02X" % byte }.join
+      uri = Addressable::URI.parse("http://example.com/a#{c}?b#{c}#c#{c}")
+      expect(uri.normalize.to_s).to eq(
+        "http://example.com/a#{encoded}?b#{encoded}#c#{encoded}"
+      )
+    end
+  end
+
   # Decodes a triplet unless its character is in kept or is "%", encodes a
   # character that isn't allowed, and applies NFC to the text between the
   # triplets it keeps.
@@ -3373,7 +3729,11 @@ describe Addressable::URI, "when normalizing pct-encoded reserved characters" do
     runs.map do |kind, text|
       next text if kind == :kept
       characters = if valid
-        text.force_encoding(Encoding::UTF_8).unicode_normalize(:nfc).chars
+        # NFC would make ";" of U+037E, so it's left as it is.
+        text.force_encoding(Encoding::UTF_8).split(/(\u037E)/).
+          each_with_index.flat_map do |part, index|
+          index.odd? ? [part] : part.unicode_normalize(:nfc).chars
+        end
       else
         text.bytes.map { |byte| byte.chr.b }
       end
@@ -3403,7 +3763,7 @@ describe Addressable::URI, "when normalizing pct-encoded reserved characters" do
       reserved.map { |c| "%%%02x" % c.ord } +
       %w(%41 %7a %30 %2D %5F %7E %25 2F 3a 41 26 % %G1 %FF %C3%A9) +
       %w(%32 %46 %33 %42 %36 %61 %65 %CC%81) +
-      ["é", "\"", "<", "|", "́", "̧", "̸", "̇"]
+      ["é", "\"", "<", "|", "́", "̧", "̸", "̇", "%CD%BE", "\u037E"]
     sub_delims = Regexp.escape("!$&'()*+,;=")
     path_chars = sub_delims + ":@/"
     query_chars = sub_delims + ":@/?"
@@ -5120,8 +5480,8 @@ describe Addressable::URI, "when routing between URIs" do
 end
 
 # The user name ends at the first colon, and the rest is the password
-# (Section 3.2.1 of RFC 3986). An empty user name differs from no user name
-# (Section 3.1 of RFC 1738).
+# (Section 3.2.1 of RFC 3986). An empty user name differs from no user name,
+# so its delimiter is kept (Section 6.2.3 of RFC 3986).
 describe Addressable::URI, "when assigning userinfo" do
   {
     "alice:one:two" => ["alice", "one:two", "http://alice:one:two@example.com"],
@@ -6363,6 +6723,60 @@ describe Addressable::URI, "when displaying a host with a label that " +
   end
 end
 
+describe Addressable::URI, "when displaying a host with a label that " +
+    "decodes to a label separator" do
+  [
+    "https://xn--paypalcom-bk3h.attacker.example/",
+    "https://xn--paypalcom-b854c.attacker.example/",
+    "https://xn--paypalcom-0w64c.attacker.example/",
+    "https://www.xn--r6j.example/"
+  ].each do |input|
+    it "should display '#{input}' with its normalized host" do
+      uri = Addressable::URI.parse(input)
+      expect(uri.display_uri.host).to eq(uri.normalized_host)
+      expect(uri.display_uri.to_s).to eq(input)
+    end
+  end
+end
+
+describe Addressable::URI, "when displaying a host with a label that " +
+    "mixes left-to-right and right-to-left characters" do
+  [
+    "https://xn--paypalcom-gvn.attacker.example/",
+    "https://xn--paypal-g1h.attacker.example/"
+  ].each do |input|
+    it "should display '#{input}' with its normalized host" do
+      uri = Addressable::URI.parse(input)
+      expect(uri.display_uri.host).to eq(uri.normalized_host)
+      expect(uri.display_uri.to_s).to eq(input)
+    end
+  end
+end
+
+describe Addressable::URI, "when displaying a host with a label that " +
+    "decodes to ASCII other than letters, digits and hyphens" do
+  # Each label is "mün<character>chen". A label with a pct-encoded
+  # character was displayed as a different label, such as "mn%ã3Fchen" for
+  # "mün?chen", since the pct-encoded form was decoded from Punycode.
+  {
+    "http://xn--mn,chen-n2a.example/" => "http://xn--mn,chen-n2a.example/",
+    "http://xn--mn_chen-n2a.example/" => "http://xn--mn_chen-n2a.example/",
+    "http://xn--mn%5Dchen-n2a.example/" =>
+      "http://xn--mn%5Dchen-n2a.example/",
+    "http://xn--mn%3Fchen-n2a.example/" =>
+      "http://xn--mn%3Fchen-n2a.example/",
+    "http://xn--mn%40chen-n2a.example/" =>
+      "http://xn--mn%40chen-n2a.example/",
+    "http://mün%3Fchen.example/" => "http://xn--mn%3Fchen-n2a.example/"
+  }.each do |input, displayed|
+    it "should display '#{input}' with its normalized host" do
+      uri = Addressable::URI.parse(input)
+      expect(uri.display_uri.host).to eq(uri.normalized_host)
+      expect(uri.display_uri.to_s).to eq(displayed)
+    end
+  end
+end
+
 describe Addressable::URI, "when displaying a URI without a host" do
   # Each of these raised InvalidURIError, because display_uri gave the URI
   # an empty host.
@@ -6420,6 +6834,31 @@ describe Addressable::URI, "when parsed with a host label that can't be " +
       uri = Addressable::URI.parse("http://www.#{label}.com/path")
       expect(uri.display_uri.to_s).to eq("http://www.#{label}.com/path")
     end
+  end
+end
+
+describe Addressable::URI, "when parsed with a host with an encoded NUL" do
+  {
+    "http://internal.example%00x/" => "http://internal.example%00x/",
+    "http://internal.example%00/" => "http://internal.example%00/",
+    "http://%00internal.example/" => "http://%00internal.example/",
+    "http://café%00x.example/" => "http://caf%C3%A9%00x.example/",
+    "http://xn--caf-dma%00x.example/" => "http://xn--caf-dma%00x.example/"
+  }.each do |input, normalized|
+    it "should keep the NUL and what follows it in '#{input}'" do
+      uri = Addressable::URI.parse(input)
+      expect(uri.normalize.to_s).to eq(normalized)
+      expect(uri.display_uri.host).to eq(uri.normalized_host)
+    end
+  end
+
+  it "should not equal the URI with the host before the NUL" do
+    expect(Addressable::URI.parse("http://internal.example%00x/")).not_to eq(
+      Addressable::URI.parse("http://internal.example/")
+    )
+    expect(Addressable::URI.parse("http://internal.example%00x/")).not_to eql(
+      Addressable::URI.parse("http://internal.example/")
+    )
   end
 end
 
@@ -7293,6 +7732,42 @@ describe Addressable::URI, "when unencoding a multibyte string" do
       :path => "/path", :query => "günther"
     ))
   end
+
+  it "decodes a long run of non-ASCII bytes in linear time" do
+    # Compared with ASCII bytes on the same runner, so that a slow or busy
+    # runner doesn't fail the spec. Each of these bytes on its own isn't
+    # valid UTF-8.
+    size = 40_000
+    fastest = lambda do |byte|
+      3.times.map do
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        Addressable::URI.unencode_component("%#{byte}" * size)
+        Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      end.min
+    end
+    expect(Addressable::URI.unencode_component("%CC%81" * 2)).to eq(
+      "́́"
+    )
+    expect(fastest.call("CC")).to be < (fastest.call("41") * 4) + 0.05
+  end
+
+end
+
+describe Addressable::URI, "when unencoding a string it can't search" do
+  it "raises ArgumentError for a string that isn't valid in its encoding" do
+    expect do
+      Addressable::URI.unencode_component(
+        "\xFF%41".dup.force_encoding(Encoding::UTF_8)
+      )
+    end.to raise_error(ArgumentError)
+  end
+
+  it "raises Encoding::CompatibilityError for an encoding that isn't " \
+      "ASCII-compatible" do
+    expect do
+      Addressable::URI.unencode_component("a%41".encode(Encoding::UTF_16LE))
+    end.to raise_error(Encoding::CompatibilityError)
+  end
 end
 
 describe Addressable::URI, "when partially unencoding a string" do
@@ -7346,6 +7821,38 @@ describe Addressable::URI, "when encoding a bogus object" do
     expect do
       Addressable::URI.encode_component(Object.new)
     end.to raise_error(TypeError)
+  end
+end
+
+describe Addressable::URI, "when heuristically parsing 'localhost:3000'" do
+  it "should read localhost as the host and 3000 as the port" do
+    uri = Addressable::URI.heuristic_parse("localhost:3000/foo")
+    expect(uri.to_s).to eq("http://localhost:3000/foo")
+    expect(uri.host).to eq("localhost")
+    expect(uri.port).to eq(3000)
+  end
+
+  it "should read localhost as the host and 3000 as the port without a path" do
+    uri = Addressable::URI.heuristic_parse("localhost:3000")
+    expect(uri.to_s).to eq("http://localhost:3000")
+    expect(uri.host).to eq("localhost")
+    expect(uri.port).to eq(3000)
+    expect(uri.path).to eq("")
+  end
+end
+
+describe Addressable::URI, "when heuristically parsing a scheme that " +
+    "looks like a host" do
+  it "should leave localhost as a scheme when the rest isn't a port" do
+    uri = Addressable::URI.heuristic_parse("localhost:foo")
+    expect(uri.to_s).to eq("localhost:foo")
+    expect(uri.scheme).to eq("localhost")
+    expect(uri.host).to eq(nil)
+    expect(uri.path).to eq("foo")
+  end
+
+  it "should leave other schemes alone" do
+    expect(Addressable::URI.heuristic_parse("tel:3000").scheme).to eq("tel")
   end
 end
 
@@ -8025,6 +8532,8 @@ describe Addressable::URI, "when cloned" do
     expect(uri.host).to eq("a.example")
   end
 
+  # Deprecated: Ruby 3.2 and earlier are no longer supported, so this check
+  # for Ruby 3.0 or later will be removed in a future update.
   if RUBY_VERSION >= "3.0"
     it "prepares a clone frozen from an unfrozen original" do
       copy = uri.clone(freeze: true)
@@ -8138,5 +8647,496 @@ describe Addressable::URI, "YAML safe loading" do
   it "doesn't serialize anonymous objects" do
     url = Addressable::URI.parse("http://example.com/")
     expect(YAML.dump(url)).to_not include("!ruby/object {}")
+  end
+end
+
+describe Addressable::URI, "when a host has a pct-encoded percent sign" do
+  # A host is decoded once. A "%" that decoding gives is a percent sign in
+  # the name, so it stays pct-encoded, as "%25".
+  {
+    "http://127%252E0%252E0%252E1/" => "127%252e0%252e0%252e1",
+    "http://example.com%253A8080/" => "example.com%253a8080",
+    "http://%255B%253A%253A1%255D/" => "%255b%253a%253a1%255d",
+    "http://ex%25252561mple.test/" => "ex%25252561mple.test",
+    "http://100%25.example/" => "100%25.example",
+    "http://a%25b.example/" => "a%25b.example"
+  }.each do |input, host|
+    context "in #{input}" do
+      subject { Addressable::URI.parse(input) }
+
+      it "keeps the percent sign pct-encoded in the normalized host" do
+        expect(subject.normalized_host).to eq(host)
+      end
+
+      it "normalizes to a URI that normalizes to itself" do
+        normalized = subject.normalize
+        expect(normalized.normalize.to_s).to eq(normalized.to_s)
+      end
+
+      it "normalizes to a URI that parses to the same host and no port" do
+        reparsed = Addressable::URI.parse(subject.normalize.to_s)
+        expect(reparsed.host).to eq(host)
+        expect(reparsed.port).to be_nil
+      end
+    end
+  end
+
+  it "isn't equal to the host it would give if decoded twice" do
+    uri = Addressable::URI.parse("http://127%252E0%252E0%252E1/")
+    expect(uri).not_to eq(Addressable::URI.parse("http://127.0.0.1/"))
+    expect(uri.normalize.host).not_to eq("127.0.0.1")
+  end
+
+  it "still decodes a host that is pct-encoded once" do
+    uri = Addressable::URI.parse("http://127%2E0%2E0%2E1/")
+    expect(uri.normalized_host).to eq("127.0.0.1")
+  end
+
+  it "lowercases the letters that decoding gives" do
+    uri = Addressable::URI.parse("http://%49NTERNAL.example/")
+    expect(uri.normalized_host).to eq("internal.example")
+    expect(uri).to eq(Addressable::URI.parse("http://internal.example/"))
+    expect(uri.origin).to eq("http://internal.example")
+  end
+
+  it "normalizes any host to one that normalizes to itself" do
+    random = Random.new(3)
+    pieces = %w[a 1 . - %25 %2E %2e %41 %3A %5B %5D %C3%A9 %0A %0D 25 2E 3A 41]
+    500.times do
+      host = Array.new(random.rand(1..8)) { pieces.sample(random: random) }.join
+      uri = begin
+        Addressable::URI.parse("http://#{host}/")
+      rescue Addressable::URI::InvalidURIError
+        next
+      end
+      normalized = uri.normalize
+      expect(normalized.normalize.to_s).to eq(normalized.to_s), "for #{host}"
+      reparsed = Addressable::URI.parse(normalized.to_s)
+      expect(reparsed.host).to eq(uri.normalized_host), "for #{host}"
+      expect(reparsed.port).to be_nil, "for #{host}"
+    end
+  end
+end
+
+describe Addressable::URI, "when a host has a pct-encoded line break" do
+  # Only a dot at the very end of the host is a trailing dot.
+  {
+    "http://localhost.%0A/" => "localhost.%0A",
+    "http://127.0.0.1.%0A/" => "127.0.0.1.%0A",
+    "http://foo.%0Abar/" => "foo.%0Abar",
+    "http://a.example.%0Ab.example/" => "a.example.%0Ab.example",
+    "http://example.com.%0D%0A/" => "example.com.%0D%0A",
+    "http://example.com.%0A./" => "example.com.%0A"
+  }.each do |input, host|
+    context "in #{input}" do
+      subject { Addressable::URI.parse(input) }
+
+      it "keeps every character of the host" do
+        expect(subject.normalized_host).to eq(host)
+      end
+
+      it "normalizes to a URI that normalizes to itself" do
+        normalized = subject.normalize
+        expect(normalized.normalize.to_s).to eq(normalized.to_s)
+      end
+    end
+  end
+
+  it "isn't equal to the host without the line break" do
+    uri = Addressable::URI.parse("http://localhost.%0A/")
+    expect(uri).not_to eq(Addressable::URI.parse("http://localhost./"))
+    expect(uri.normalize.host).not_to eq("localhost.")
+    expect(uri.origin).to eq("http://localhost.%0A")
+  end
+end
+
+describe Addressable::URI, "when a host has a colon that isn't the port's" do
+  {
+    "pct-encoded" => "http://example.com%3A8080/",
+    "pct-encoded in lowercase" => "http://example.com%3a8080/",
+    "a fullwidth colon" => "http://example.com：8080/",
+    "a small colon" => "http://example.com﹕8080/",
+    "a pct-encoded fullwidth colon" => "http://example.com%EF%BC%9A8080/"
+  }.each do |description, input|
+    context "that is #{description}" do
+      subject { Addressable::URI.parse(input) }
+
+      it "has no port" do
+        expect(subject.port).to be_nil
+        expect(subject.inferred_port).to eq(80)
+      end
+
+      it "keeps the colon pct-encoded in the normalized host" do
+        expect(subject.normalized_host).to eq("example.com%3A8080")
+      end
+
+      it "normalizes to a URI with the same host and no port" do
+        normalized = subject.normalize
+        expect(normalized.to_s).to eq("http://example.com%3A8080/")
+        expect(normalized.host).to eq("example.com%3A8080")
+        expect(normalized.port).to be_nil
+      end
+
+      it "normalizes to a URI that parses to the same host and port" do
+        reparsed = Addressable::URI.parse(subject.normalize.to_s)
+        expect(reparsed.host).to eq("example.com%3A8080")
+        expect(reparsed.port).to be_nil
+      end
+
+      it "has an origin without that port" do
+        expect(subject.origin).to eq("http://example.com%3A8080")
+      end
+
+      it "isn't equal to the URI with that port" do
+        expect(subject).not_to eq(
+          Addressable::URI.parse("http://example.com:8080/")
+        )
+        expect(subject === "http://example.com:8080/").to be(false)
+      end
+    end
+  end
+
+  it "keeps the colon pct-encoded next to a port" do
+    uri = Addressable::URI.parse("http://example.com%3A8080:9090/")
+    expect(uri.normalize.to_s).to eq("http://example.com%3A8080:9090/")
+    expect(uri.normalize.port).to eq(9090)
+  end
+
+  it "keeps pct-encoded brackets encoded in a registered name" do
+    uri = Addressable::URI.parse("http://a%5Bb%5D.example.com/")
+    expect(uri.normalized_host).to eq("a%5Bb%5D.example.com")
+  end
+
+  it "still keeps the colons and brackets of an IP literal" do
+    uri = Addressable::URI.parse("http://[2001:DB8::1]:8080/")
+    expect(uri.normalized_host).to eq("[2001:db8::1]")
+    expect(uri.normalize.to_s).to eq("http://[2001:db8::1]:8080/")
+  end
+
+  context "when the whole IP literal and port are pct-encoded" do
+    subject { Addressable::URI.parse("http://%5B%3A%3A1%5D%3A8080/") }
+
+    it "keeps them pct-encoded in the normalized host" do
+      expect(subject.normalized_host).to eq("%5B%3A%3A1%5D%3A8080")
+    end
+
+    it "normalizes to a URI with the same host and no port" do
+      normalized = subject.normalize
+      expect(normalized.to_s).to eq("http://%5B%3A%3A1%5D%3A8080/")
+      expect(normalized.port).to be_nil
+    end
+
+    it "has an origin without that IP literal or port" do
+      expect(subject.origin).to eq("http://%5B%3A%3A1%5D%3A8080")
+    end
+
+    it "isn't equal to the URI with that IP literal and port" do
+      expect(subject).not_to eq(Addressable::URI.parse("http://[::1]:8080/"))
+    end
+  end
+end
+
+describe Addressable::URI, "when a host IDNA rejects has a colon" do
+  # A host IDNA rejects stays pct-encoded as it was written, so its
+  # pct-encoded colons and brackets stay encoded too.
+  {
+    "http://%E2%80%8B.example%3A6379/" => "%E2%80%8B.example%3A6379",
+    "http://%E2%80%8B.example%253A6379/" => "%E2%80%8B.example%253a6379",
+    "http://%E2%80%8B.example%5B%3A%3A1%5D/" =>
+      "%E2%80%8B.example%5B%3A%3A1%5D",
+    # libidn1 and libidn2 still convert the other label: NFKC maps the
+    # fullwidth colon to a colon, which stays pct-encoded in a registered name.
+    "http://%E2%80%8B.example%EF%BC%9A6379/" =>
+      if Addressable::IDNA.backend == Addressable::IDNA::Pure
+        "%E2%80%8B.example%EF%BC%9A6379"
+      else
+        "%E2%80%8B.example%3A6379"
+      end
+  }.each do |input, host|
+    context "in #{input}" do
+      subject { Addressable::URI.parse(input) }
+
+      it "keeps the colon pct-encoded in the normalized host" do
+        expect(subject.normalized_host).to eq(host)
+      end
+
+      it "normalizes to a URI that parses to the same host and no port" do
+        reparsed = Addressable::URI.parse(subject.normalize.to_s)
+        expect(reparsed.host).to eq(host)
+        expect(reparsed.port).to be_nil
+        expect(reparsed.normalize.to_s).to eq(subject.normalize.to_s)
+      end
+    end
+  end
+end
+
+describe Addressable::URI, "when a host has a colon outside brackets" do
+  it "raises when setting the host" do
+    uri = Addressable::URI.parse("http://example.com/")
+    expect do
+      uri.host = "evil.example:9"
+    end.to raise_error(Addressable::URI::InvalidURIError, /evil\.example:9/)
+    expect(uri.to_s).to eq("http://example.com/")
+  end
+
+  it "raises when creating a URI" do
+    expect do
+      Addressable::URI.new(scheme: "http", host: "evil.example:9")
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises for an IPv6 address without brackets" do
+    expect do
+      Addressable::URI.new(scheme: "http", host: "3ffe::1")
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises when setting the authority" do
+    uri = Addressable::URI.parse("http://example.com/")
+    expect do
+      uri.authority = "a:b:80"
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises when parsing a URI with two colons in its authority" do
+    expect do
+      Addressable::URI.parse("http://a:b:80/")
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises when parsing an IPv6 address without brackets" do
+    expect do
+      Addressable::URI.parse("http://::1/")
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "still adds brackets when setting the hostname to an IPv6 address" do
+    uri = Addressable::URI.parse("http://example.com/")
+    uri.hostname = "::1"
+    expect(uri.to_s).to eq("http://[::1]/")
+  end
+
+  it "still accepts a pct-encoded colon" do
+    uri = Addressable::URI.new(scheme: "http", host: "example.com%3A9")
+    expect(uri.to_s).to eq("http://example.com%3A9")
+    expect(uri.port).to be_nil
+  end
+end
+
+describe Addressable::URI, "when the userinfo has a delimiter" do
+  %w(/ ? # [ ] \\ :).each do |delimiter|
+    it "raises when setting a user with #{delimiter.inspect}, and leaves " +
+        "the URI unchanged" do
+      uri = Addressable::URI.parse("https://api.example.com/v1")
+      expect do
+        uri.user = "alice#{delimiter}evil.example"
+      end.to raise_error(Addressable::URI::InvalidURIError)
+      expect(uri.to_s).to eq("https://api.example.com/v1")
+    end
+  end
+
+  %w(/ ? # [ ] \\).each do |delimiter|
+    it "raises when setting a password with #{delimiter.inspect}" do
+      uri = Addressable::URI.parse("https://u@api.example.com/")
+      expect do
+        uri.password = "x#{delimiter}evil.example"
+      end.to raise_error(Addressable::URI::InvalidURIError)
+      expect(uri.to_s).to eq("https://u@api.example.com/")
+    end
+  end
+
+  it "raises when setting userinfo whose password has a slash" do
+    uri = Addressable::URI.parse("https://api.example.com/")
+    expect do
+      uri.userinfo = "u:x@evil.example/"
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises when creating a URI with a slash in the user" do
+    expect do
+      Addressable::URI.new(
+        scheme: "https", host: "api.example.com", user: "alice@evil.example/"
+      )
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises when setting an authority with a backslash in the userinfo" do
+    uri = Addressable::URI.parse("https://api.example.com/")
+    expect do
+      uri.authority = "a\\b@api.example.com"
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises when parsing a URI with a backslash in the userinfo" do
+    # Browsers read a backslash as a slash in an http URI, so they would
+    # take the host from before it.
+    expect do
+      Addressable::URI.parse("http://a\\b@example.com/")
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "accepts a colon in the password" do
+    uri = Addressable::URI.parse("https://api.example.com/")
+    uri.userinfo = "u:p:w"
+    reparsed = Addressable::URI.parse(uri.to_s)
+    expect([reparsed.user, reparsed.password]).to eq(["u", "p:w"])
+  end
+
+  it "accepts an @ in the user, which reads the same once serialized" do
+    # RFC 3986 doesn't allow it, but the last @ ends the userinfo, as
+    # browsers also read it.
+    uri = Addressable::URI.parse("https://api.example.com/")
+    uri.user = "me@example.com"
+    reparsed = Addressable::URI.parse(uri.to_s)
+    expect([reparsed.user, reparsed.host]).to eq(
+      ["me@example.com", "api.example.com"]
+    )
+  end
+
+  it "still parses a URI with an unencoded email address as the user" do
+    uri = Addressable::URI.parse("http://me@example.com:pw@host.example/")
+    expect([uri.user, uri.password, uri.host]).to eq(
+      ["me@example.com", "pw", "host.example"]
+    )
+  end
+
+  it "accepts a space or a line break in the user" do
+    # RFC 3986 doesn't allow either. Neither changes the host, and
+    # #request_uri, not the userinfo, is what an HTTP request line uses.
+    uri = Addressable::URI.parse("https://api.example.com/")
+    uri.user = "a b\r\nc"
+    expect(uri.user).to eq("a b\r\nc")
+    expect(uri.host).to eq("api.example.com")
+  end
+
+  it "accepts pct-encoded delimiters" do
+    uri = Addressable::URI.parse("https://api.example.com/")
+    uri.user = "alice%40evil.example%2F"
+    expect(Addressable::URI.parse(uri.to_s).host).to eq("api.example.com")
+  end
+
+  {
+    "mailto:me@example.com" => "me@example.com",
+    "mailto:a\\b@example.com?subject=a/b" => "a\\b@example.com",
+    "acct:bob@example.com" => "bob@example.com"
+  }.each do |input, path|
+    it "doesn't check the address in #{input}, which is in the path" do
+      uri = Addressable::URI.parse(input)
+      expect(uri.user).to be_nil
+      expect(uri.path).to eq(path)
+    end
+  end
+
+  it "still gives a mailto URI for an email address in heuristic_parse" do
+    expect(Addressable::URI.heuristic_parse("me@example.com").to_s).to eq(
+      "mailto:me@example.com"
+    )
+  end
+end
+
+describe Addressable::URI, "when given a port" do
+  let(:largest) { Addressable::URI.send(:const_get, :LARGEST_PORT) }
+
+  it "takes the largest port from the largest integer without a bignum" do
+    require "rbconfig/sizeof"
+    if defined?(RbConfig::LIMITS)
+      expect(largest).to eq(RbConfig::LIMITS["FIXNUM_MAX"])
+    else
+      # Rubies before 2.5 don't have RbConfig::LIMITS.
+      expect(largest).to eq((1 << (0.size * 8 - 2)) - 1)
+    end
+  end
+
+  it "keeps a port up to the largest integer without a bignum" do
+    uri = Addressable::URI.parse("x://h.example:#{largest}/")
+    expect(uri.port).to eq(largest)
+  end
+
+  it "raises for a port above the largest integer without a bignum" do
+    expect do
+      Addressable::URI.parse("x://h.example:#{largest + 1}/")
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises for a long port without converting it" do
+    allow_any_instance_of(String).to receive(:to_i).and_wrap_original do |to_i, *args|
+      raise "port number exceeded max size" if to_i.receiver.size > 100
+      to_i.call(*args)
+    end
+    input = "x://h.example:" + ("9" * 1_000_000) + "/"
+    expect do
+      Addressable::URI.parse(input)
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "reads a port after its leading zeros" do
+    uri = Addressable::URI.parse("x://h.example:" + ("0" * 1_000_000) + "80/")
+    expect(uri.port).to eq(80)
+    expect(Addressable::URI.parse("http://h.example:00080/").port).to eq(80)
+  end
+
+  it "still gives no port for a port of zero" do
+    expect(Addressable::URI.parse("http://h.example:0/").port).to be_nil
+    expect(Addressable::URI.parse("http://h.example:000/").port).to be_nil
+  end
+
+  it "raises for an Integer port above the largest integer without a bignum" do
+    uri = Addressable::URI.parse("x://h.example/")
+    expect { uri.port = largest + 1 }.to raise_error(
+      Addressable::URI::InvalidURIError
+    )
+    expect { uri.port = 10**1000 }.to raise_error(
+      Addressable::URI::InvalidURIError
+    )
+  end
+
+  Addressable::URI.port_mapping.each_key do |scheme|
+    it "keeps port 65535 in a #{scheme} URI" do
+      uri = Addressable::URI.parse("#{scheme}://h.example:65535/")
+      expect(uri.port).to eq(65535)
+    end
+
+    it "raises for a port above 65535 in a #{scheme} URI" do
+      expect do
+        Addressable::URI.parse("#{scheme}://h.example:65536/")
+      end.to raise_error(Addressable::URI::InvalidURIError)
+    end
+  end
+
+  it "raises for a port above 65535 in a scheme written in uppercase" do
+    expect do
+      Addressable::URI.parse("HTTP://h.example:70000/")
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises for a port above 65535 in an ssh+svn URI" do
+    expect do
+      Addressable::URI.parse("ssh+svn://h.example:70000/")
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "keeps a port above 65535 in a URI with another scheme" do
+    expect(Addressable::URI.parse("x://h.example:70000/").port).to eq(70000)
+    expect(Addressable::URI.parse("//h.example:70000/").port).to eq(70000)
+  end
+
+  it "raises when the scheme set later doesn't allow the port" do
+    uri = Addressable::URI.new(host: "h.example", port: 70000)
+    expect { uri.scheme = "http" }.to raise_error(
+      Addressable::URI::InvalidURIError
+    )
+    expect do
+      Addressable::URI.new(scheme: "https", host: "h.example", port: 70000)
+    end.to raise_error(Addressable::URI::InvalidURIError)
+  end
+
+  it "raises when the port set later is above 65535" do
+    uri = Addressable::URI.parse("http://h.example/")
+    expect { uri.port = 65536 }.to raise_error(
+      Addressable::URI::InvalidURIError
+    )
+    expect { uri.port = "70000" }.to raise_error(
+      Addressable::URI::InvalidURIError
+    )
   end
 end

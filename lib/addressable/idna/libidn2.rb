@@ -40,7 +40,7 @@ module Addressable
       # label that can't be converted is kept unchanged without preventing
       # the conversion of the others (unless strict_mode is on).
       def self.to_ascii(value)
-        value.split('.', -1).map do |label|
+        IDNA.utf8(value).split('.', -1).map do |label|
           next label if label.empty?
           begin
             label_to_ascii(label)
@@ -56,7 +56,7 @@ module Addressable
       # itself with to_ascii and has no character that changes how it
       # displays. Otherwise it's returned unchanged.
       def self.to_unicode(value)
-        value.split('.', -1).map do |label|
+        IDNA.utf8(value).split('.', -1).map do |label|
           next label if label.empty?
           begin
             decoded = label_to_unicode(label)
@@ -65,7 +65,7 @@ module Addressable
             next label
           end
           next decoded if decoded == label
-          next label if decoded =~ DISPLAY_CHANGING
+          next label if IDNA.display_changing?(decoded)
           valid = begin
             label_to_ascii(decoded).casecmp(label) == 0
           rescue Error
@@ -76,6 +76,7 @@ module Addressable
       end
 
       def self.label_to_ascii(label)
+        IDNA.check_nul!(label)
         pointer = FFI::MemoryPointer.new(:pointer)
         res = idn2_to_ascii_8z(label, pointer, IDN2_NONTRANSITIONAL)
         # Fallback to Transitional mode in case of disallowed character
@@ -88,6 +89,7 @@ module Addressable
       private_class_method :label_to_ascii
 
       def self.label_to_unicode(label)
+        IDNA.check_nul!(label)
         pointer = FFI::MemoryPointer.new(:pointer)
         res = idn2_to_unicode_8z8z(label, pointer, IDN2_NONTRANSITIONAL)
         raise Error.new("libidn2 failed to convert \"#{label}\" to unicode (#{idn2_strerror(res)})") if res != 0
