@@ -76,9 +76,26 @@ if defined?(Warning) && Warning.respond_to?(:warn)
   Warning.extend(StrictWarnings)
 end
 
+# Uses an IDNA backend for each example of a group, and restores the
+# previous one after it, so the other specs run with the default backend.
+module IDNABackendHelper
+  def use_idna_backend(backend)
+    around do |example|
+      previous = Addressable::IDNA.backend
+      begin
+        Addressable::IDNA.backend = backend
+        example.run
+      ensure
+        Addressable::IDNA.backend = previous
+      end
+    end
+  end
+end
+
 RSpec.configure do |config|
   config.warnings = true
   config.filter_run_when_matching :focus
+  config.extend IDNABackendHelper
   # TruffleRuby, and JRuby on Windows, take minutes longer than other Rubies
   # to build and match the long templates in these specs. Their results are
   # still checked by every other template spec, and JRuby runs these too on
