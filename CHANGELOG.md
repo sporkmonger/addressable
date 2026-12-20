@@ -1,5 +1,13 @@
 # Changelog
 
+## Addressable 2.11.0 (unreleased) <a name="v2.11.0">
+
+### Breaking changes
+
+- `Addressable::Template#expand` and `#partial_expand` now raise `ArgumentError` in place of `TypeError` for a list used as a value in an associative array, such as `params: { service: ["a", "b"] }` in `{?params*}` ([#743])
+
+[#743]: https://github.com/sporkmonger/addressable/pull/743
+
 ## Addressable 2.10.0 <a name="v2.10.0">
 
 ### Breaking changes
