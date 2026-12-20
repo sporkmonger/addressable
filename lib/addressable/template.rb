@@ -845,8 +845,9 @@ module Addressable
     #   undefined. Raise <tt>KeyError</tt> if the variable is missing.
     #
     # @raise [TypeError] If the mapping isn't one of the types above.
-    # @raise [ArgumentError] If both a mapping and a block are given, or
-    #   neither.
+    # @raise [ArgumentError] If both a mapping and a block are given, if
+    #   neither is given, or if the default expansion encounters a list
+    #   as a value in an associative array.
     # @raise [Addressable::Template::InvalidTemplateError]
     #   If the template doesn't match the RFC 6570 grammar, e.g. an unclosed
     #   expression or a stray <tt>}</tt>.
@@ -924,8 +925,9 @@ module Addressable
     #   undefined. Raise <tt>KeyError</tt> if the variable is missing.
     #
     # @raise [TypeError] If the mapping isn't one of the types above.
-    # @raise [ArgumentError] If both a mapping and a block are given, or
-    #   neither.
+    # @raise [ArgumentError] If both a mapping and a block are given, if
+    #   neither is given, or if the default expansion encounters a list
+    #   as a value in an associative array.
     # @raise [Addressable::Template::InvalidTemplateError]
     #   If the template doesn't match the RFC 6570 grammar, e.g. an unclosed
     #   expression or a stray <tt>}</tt>.
@@ -1441,6 +1443,10 @@ module Addressable
               end
             elsif value.kind_of?(Hash)
               transformed_value = value.map do |key, val|
+                if val.kind_of?(Array)
+                  raise ArgumentError,
+                    "The associative array #{name.inspect} contains a list."
+                end
                 if modifier == "*"
                   "#{
                     Addressable::URI.encode_component( key, encode_map)
