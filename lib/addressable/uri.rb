@@ -719,7 +719,7 @@ module Addressable
         uri = uri.to_str
       rescue NoMethodError, TypeError
         raise TypeError, "Can't convert #{uri.class} into String."
-      end if !uri.is_a? String
+      end unless uri.is_a?(String) || uri.is_a?(self)
 
       if ![String, ::Addressable::URI].include?(return_type)
         raise TypeError,
@@ -772,7 +772,7 @@ module Addressable
         uri = uri.to_str
       rescue NoMethodError, TypeError
         raise TypeError, "Can't convert #{uri.class} into String."
-      end if !uri.is_a? String
+      end unless uri.is_a?(String) || uri.is_a?(self)
 
       if ![String, ::Addressable::URI].include?(return_type)
         raise TypeError,

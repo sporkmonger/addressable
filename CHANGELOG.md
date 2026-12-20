@@ -1,5 +1,13 @@
 # Changelog
 
+## Addressable 2.11.0 (unreleased) <a name="v2.11.0">
+
+### `Addressable::URI`
+
+- Keep the components of a URI passed to `.encode` and `.normalized_encode` intact so a path of `/a?b` encodes as `/a%3Fb` ([#744])
+
+[#744]: https://github.com/sporkmonger/addressable/pull/744
+
 ## Addressable 2.10.0 <a name="v2.10.0">
 
 ### Breaking changes

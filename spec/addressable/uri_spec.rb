@@ -7544,6 +7544,29 @@ describe Addressable::URI, "when normalizing a string but leaving some character
   end
 end
 
+describe Addressable::URI, "when encoding URI components" do
+  [:encode, :normalized_encode].each do |method|
+    it "keeps delimiters in their assigned components with .#{method}" do
+      uri = Addressable::URI.new(
+        :path => "/a?b#c", :query => "s=x#y", :fragment => "f"
+      )
+      encoded = Addressable::URI.public_send(method, uri, Addressable::URI)
+      expect(encoded.path).to eq("/a%3Fb%23c")
+      expect(encoded.query).to eq("s=x%23y")
+      expect(encoded.fragment).to eq("f")
+    end
+
+    it "still parses delimiters in string input with .#{method}" do
+      expect(Addressable::URI.public_send(method, "/a?b#c")).to eq("/a?b#c")
+    end
+
+    it "encodes a path containing invalid UTF-8 and repeated delimiters with .#{method}" do
+      uri = Addressable::URI.new(:path => "/\xFF".b + "?#" * 1024)
+      expect(Addressable::URI.public_send(method, uri)).to eq("/%FF" + "%3F%23" * 1024)
+    end
+  end
+end
+
 describe Addressable::URI, "when encoding IP literals" do
   it "should work for IPv4" do
     input = "http://127.0.0.1/"
