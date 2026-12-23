@@ -31,6 +31,14 @@ not the application's code. They usually control one of these:
 URI templates themselves are usually trusted; see the next section. Input can
 be malformed, very long, in any encoding, or full of unusual Unicode.
 
+Addressable doesn't limit the length of its input, but length limits enforced
+elsewhere, such as by browsers, HTTP clients and web servers, will usually
+constrain how exploitable a problem with long URIs is. Web servers often limit
+a request line to about 8 KB, for example. URIs from other sources, such as
+request bodies or stored data, may not be limited. For a problem that depends on
+length, give the shortest input that has a real effect, and take these limits
+into account when rating its severity.
+
 ## What is trusted
 
 - URI template patterns, in most uses. The pattern given to `Template.new`
