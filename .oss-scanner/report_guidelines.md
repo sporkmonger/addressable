@@ -16,8 +16,11 @@ Use Markdown, with these sections in this order, as in GitHub's form for
 reporting a vulnerability:
 
 1. **Summary**: a short description of the problem, its impact and its severity.
-2. **Details**: the cause, with the file and lines in Addressable and the commit
-   they were read at, and which public methods reach it. Then, as subheadings:
+2. **Details**: a full explanation of the vulnerability. Explain the root cause,
+   following the input through the code to where it goes wrong, and link to the
+   lines involved at a specific commit. List the public methods that reach it,
+   and cover anything else needed to understand or fix it. After the
+   explanation, add these subheadings:
    - **Affected versions**: the earliest affected release, if it can be told
      from the git tags, and whether the current `main` is affected.
    - **Affected runtimes**: the Ruby versions tested, and whether the native
