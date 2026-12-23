@@ -140,7 +140,8 @@ security impact.
 - Accepting any scheme, including `javascript:` and `data:`. Applications
   choose which schemes to allow.
 - Homographs made of visible characters, such as Cyrillic `а` for Latin `a`,
-  in `#display_uri`.
+  in `#display_uri`, except where Addressable violates an RFC, such as RFC 3490
+  (IDNA), RFC 3491 (Nameprep) or RFC 3492 (Punycode).
 - `.heuristic_parse` guessing at malformed input, unless the result has
   a host that isn't in the input.
 - Differing from another URI parser when Addressable follows RFC 3986.
