@@ -29,6 +29,10 @@
 - Where it makes sense, add a property-based spec for the invariant that was
   broken, such as "normalizing twice gives the same URI". Generate the input
   with plain Ruby and a fixed seed.
+- Specs have to run quickly and never be flaky, including the ones that check
+  timing. A timing spec should use small inputs and leave a wide margin between
+  the fixed and the vulnerable behaviour, so that it passes on a slow or busy
+  machine.
 - The specs have to pass with native IDNA and with `IDNA_MODE=pure`. A warning
   from `lib/` or `spec/` fails the run.
 - Don't edit `spec/fixtures/uritemplate-test/`. It's a copy of another project.
