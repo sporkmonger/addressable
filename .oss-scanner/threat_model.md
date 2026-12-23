@@ -85,6 +85,11 @@ into account when rating its severity.
 - Issues that only affect Ruby 3.3 or earlier, JRuby, TruffleRuby, or a
   combination of them aren't accepted. That includes slow regular expressions
   that Ruby 3.4's memoization makes fast.
+- Addressable won't support Ruby 3.4 past its end-of-life date. Ruby hasn't
+  announced that date yet, but its usual schedule puts it around March 31,
+  2028. After that, an issue has to affect Ruby 4.0 or later. The
+  [Ruby branches page](https://www.ruby-lang.org/en/downloads/branches/) has the
+  current dates.
 
 The image has Ruby 4.0, so anything that reproduces in it meets this.
 
