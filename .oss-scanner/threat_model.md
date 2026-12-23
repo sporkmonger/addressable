@@ -130,8 +130,8 @@ These follow our published advisories, which use CVSS 3.1.
   display that misleads a person but not a program, or a result that is only
   dangerous when the application skips its own validation.
 
-An issue that only makes a wrong result, with no plausible security impact, is
-an ordinary bug and not a vulnerability.
+Don't report incorrect results as vulnerabilities unless they have a plausible
+security impact.
 
 ## Out of scope
 
