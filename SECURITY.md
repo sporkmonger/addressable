@@ -9,6 +9,15 @@ https://github.com/sporkmonger/addressable/security/advisories/new
 
 Don't open a public issue or pull request for a security problem.
 
+## Security contact
+
+Bob Aman <bob@sporkmonger.com> is the primary security contact. Always
+file the report through GitHub first, as described above. Issues sent
+only via email may not be triaged. Once the report is filed, you may use
+email to follow up on it if necessary. Include the advisory's ID
+(`GHSA-...`). Please leave any details of the vulnerability out of any
+email correspondence.
+
 ## Supported runtimes
 
 Reports are accepted for supported runtimes only: Ruby 3.3 or later, JRuby
