@@ -6,7 +6,7 @@
   in the report. Don't refactor or reformat anything else.
 - Prefer a change that can go in a patch release. If the fix has to change a
   returned value that callers may rely on, or raise where a value was returned,
-  say so in the report, since that belongs in a minor release.
+  say so in the report.
 - Don't add dependencies.
 
 ## Code style
