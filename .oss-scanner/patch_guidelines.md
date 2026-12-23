@@ -36,8 +36,8 @@
 ## Changelog
 
 Add an entry to `CHANGELOG.md` under the unreleased version, adding that version
-if there isn't one, in the format described in `AGENTS.md`. It should name the
-risk being fixed and leave a placeholder for the advisory's link.
+if there isn't one, in the format described in `AGENTS.md`. It should say what
+risk is being fixed and leave a placeholder for the advisory's link.
 
 ## Branch and commit
 

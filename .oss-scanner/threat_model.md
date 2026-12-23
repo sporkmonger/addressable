@@ -55,10 +55,11 @@ into account when rating its severity.
 
 ## What matters most
 
-1. **Host, port and userinfo confusion.** The parsed components, `#to_s`, the
-   normalized URI and a re-parse of either have to agree about which host and
-   port the URI names. An application that checks one form and connects to
-   another is exposed to SSRF or an allowlist bypass.
+1. **Host, port and userinfo confusion.** Parsing a URI, converting it
+   to a string, normalizing it and parsing the result again should all give the
+   same host and port, apart from normalization such as lowercasing. If they
+   don't, an application that checks one form and connects to another is exposed
+   to SSRF or an allowlist bypass.
 2. **Denial of service.** Parsing, normalizing, comparing, joining, expanding
    and matching should take time roughly linear in the length of the input.
    Template matching, which builds regular expressions from the pattern, has
@@ -71,11 +72,11 @@ into account when rating its severity.
    as RFC 3986 says, so that a path check can't be bypassed.
 5. **Template matching results.** The mapping should only have variables from
    the template, with values from the places the template gives them.
-6. **Deceptive display.** `#display_uri` and `IDNA.to_unicode` shouldn't show a
-   host that reads as a different one because of invisible characters,
-   bidirectional controls or invalid Punycode.
-7. **Differences between the IDNA backends**, when they make one backend name
-   or show a different host.
+6. **Deceptive display.** `#display_uri` and `IDNA.to_unicode` shouldn't make
+   one host look like another through invisible characters, bidirectional
+   controls or invalid Punycode.
+7. **Differences between the IDNA backends** that give a different host for the
+   same URI, either normalized or displayed.
 
 ## Supported runtimes
 
@@ -117,7 +118,8 @@ These follow our published advisories, which use CVSS 3.1.
 - **High**: works against ordinary use, with no unusual condition in the
   application. For example, a request-sized URI (8 KB or less) that stalls
   `URI.parse`, `#normalize` or matching against commonly used templates for
-  seconds, or `URI.parse` giving a `host` other than the one `#to_s` names.
+  seconds, or a URI where `#host` returns a different host from the one in
+  `#to_s`.
 - **Medium**: serious, but depends on how the application uses Addressable.
   For example, stalling matching for particular template shapes, taking
   seconds for an input of tens of kilobytes, or a host, port, userinfo or path
@@ -139,8 +141,8 @@ an ordinary bug and not a vulnerability.
   choose which schemes to allow.
 - Homographs made of visible characters, such as Cyrillic `а` for Latin `a`,
   in `#display_uri`.
-- `.heuristic_parse` guessing at malformed input, unless the result names a
-  host the input doesn't.
+- `.heuristic_parse` guessing at malformed input, unless the result has
+  a host that isn't in the input.
 - Differing from another URI parser when Addressable follows RFC 3986.
 - Vulnerabilities in dependencies: `public_suffix`, `idn-ruby`, libidn and
   Ruby itself. A problem in how Addressable calls them is in scope.
@@ -151,7 +153,7 @@ an ordinary bug and not a vulnerability.
 
 - Compare each finding with the published advisories, `CHANGELOG.md` and the
   git history first. Report a fix that turned out to be incomplete as a new
-  issue, and name the earlier advisory.
+  issue, and link to the earlier advisory.
 - Findings with the same root cause are one report, even when several public
   methods reach it. List the methods in that report.
 - Findings with different root causes are separate reports, even when they're

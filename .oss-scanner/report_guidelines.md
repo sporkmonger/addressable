@@ -7,7 +7,7 @@ in each one. `SECURITY.md` explains why.
 
 ## Title
 
-Name the class or method and the effect, without a severity. For example:
+Give the class or method and the effect, without a severity. For example:
 "Addressable URI#origin= takes the host from the userinfo".
 
 ## Layout
