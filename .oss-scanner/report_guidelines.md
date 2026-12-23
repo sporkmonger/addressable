@@ -27,14 +27,14 @@ reporting a vulnerability:
      IDNA backend, the pure-Ruby one or both are affected. Only list what was
      actually run.
    - **Workarounds**: what an application can do without upgrading, if anything.
+   - **Severity**: a CVSS 3.1 vector, and why the attack complexity is low or
+     high.
    - **References**: the RFC section the behaviour breaks, and the CWE.
 3. **Proof of concept**: a short script that needs only Addressable, with the
    output it gave. For a denial of service, show the time at two or more input
    sizes, using a monotonic clock.
 4. **Impact**: what goes wrong, what an attacker has to control, and what an
    application has to do to be affected. Say which uses aren't affected.
-
-Also give a CVSS 3.1 vector and say why the attack complexity is low or high.
 
 ## Style
 
