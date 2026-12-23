@@ -86,11 +86,12 @@ into account when rating its severity.
   combination of them aren't accepted. That includes slow regular expressions
   that Ruby 3.4's memoization makes fast.
 
-The image has Ruby 4.0, so anything that reproduces in it meets this.
+The scanner's Docker image, built from `.oss-scanner/Dockerfile`, has Ruby 4.0.
+An issue that reproduces there affects a supported runtime.
 
 ## How to exercise it
 
-Run these in `/src`:
+Run these in `/src` in the Docker image:
 
 ```sh
 bundle exec rspec                                      # native IDNA
