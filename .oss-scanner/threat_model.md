@@ -104,9 +104,9 @@ IDNA_MODE=pure bundle exec ruby -Ilib poc.rb           # the same, pure IDNA
 Try anything that involves a non-ASCII or `xn--` host with both backends, and
 say which are affected.
 
-The best proof of concept is a short Ruby script that uses only the public API
-and prints the wrong result, or the timings at two or more input sizes for a
-denial of service.
+A good proof of concept can be a short Ruby script that uses only the public API
+and prints an incorrect result, or prints timings at multiple input sizes
+showing the growth pattern for a denial of service.
 
 ## How we rate severity
 
