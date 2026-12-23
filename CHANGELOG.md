@@ -1,5 +1,13 @@
 # Changelog
 
+## Addressable 2.10.1 (unreleased) <a name="v2.10.1">
+
+### `Addressable::URI`
+
+- Speed up `.normalize_component`, `#normalize` and `.normalized_encode` for a component that is ASCII and has no `%` ([#734])
+
+[#734]: https://github.com/sporkmonger/addressable/pull/734
+
 ## Addressable 2.10.0 <a name="v2.10.0">
 
 ### Breaking changes
