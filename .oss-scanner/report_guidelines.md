@@ -12,22 +12,24 @@ Give the class or method and the effect, without a severity. For example:
 
 ## Layout
 
-Use Markdown, with these sections in this order, so that the report can become
-the published advisory with few changes:
+Use Markdown, with these sections in this order. The first four are the ones in
+GitHub's form for reporting a vulnerability:
 
-1. **Impact**: what goes wrong, which public methods reach it, what an attacker
-   has to control, and what an application has to do to be affected. Say which
-   uses aren't affected.
-2. **Affected Versions**: the earliest affected release, if it can be told from
-   the git tags, and whether the current `main` is affected.
-3. **Affected runtimes**: the Ruby versions tested, and whether the native
-   IDNA backend, the pure-Ruby one or both are affected. Only list what was
-   actually run.
-4. **Workarounds**: what an application can do without upgrading, if anything.
-5. **Proof of Concept**: a short script that needs only Addressable, with the
+1. **Summary**: a short description of the problem, its impact and its severity.
+2. **Details**: the cause, with the file and lines in Addressable and the commit
+   they were read at, and which public methods reach it.
+3. **Proof of concept**: a short script that needs only Addressable, with the
    output it gave. For a denial of service, show the time at two or more input
    sizes, using a monotonic clock.
-6. **References**: the RFC section the behaviour breaks, and the CWE.
+4. **Impact**: what goes wrong, what an attacker has to control, and what an
+   application has to do to be affected. Say which uses aren't affected.
+5. **Affected versions**: the earliest affected release, if it can be told from
+   the git tags, and whether the current `main` is affected.
+6. **Affected runtimes**: the Ruby versions tested, and whether the native
+   IDNA backend, the pure-Ruby one or both are affected. Only list what was
+   actually run.
+7. **Workarounds**: what an application can do without upgrading, if anything.
+8. **References**: the RFC section the behaviour breaks, and the CWE.
 
 Also give a CVSS 3.1 vector and say why the attack complexity is low or high.
 
