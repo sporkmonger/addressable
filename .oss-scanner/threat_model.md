@@ -24,21 +24,26 @@ not the application's code. They usually control one of these:
   `.normalized_encode`, and everything then called on the result
 - a single component given to `URI.new`, `#merge` or a setter such as `#host=`,
   `#password=`, `#query=` or `#query_values=`
-- a URI matched against the application's template with `Template#match` or
-  `#extract`
+- a URI matched against a template with `Template#match` or `#extract`. The
+  template usually comes from the application, but the URI often doesn't
 - a value given to `Template#expand` or `#partial_expand`
 
-Input can be malformed, very long, in any encoding, or full of unusual Unicode.
+URI templates themselves are usually trusted; see the next section. Input can
+be malformed, very long, in any encoding, or full of unusual Unicode.
 
 ## What is trusted
 
-- Template patterns. Applications write their own, and patterns from untrusted
-  sources are uncommon. A problem that needs an attacker-chosen pattern is
-  still a valid report, but its severity is low.
+- URI template patterns, in most uses. The pattern given to `Template.new`
+  normally comes from a trusted source, such as the application's own code.
+  **The URIs matched against it are not trusted.** The usual case to assess is a
+  trusted template with an untrusted URI, so a template that an application
+  could reasonably write must be safe to match against any URI. A problem that
+  needs an attacker-chosen pattern is still a valid report, but its severity is
+  low.
 - Template processors, `heuristic_parse` hints, and other arguments that
   aren't URI text.
 - Objects loaded with `YAML.unsafe_load` or `Marshal.load`. Loading untrusted
-  data with those is unsafe whatever Addressable does.
+  data with those is unsafe regardless of what Addressable does.
 
 ## What matters most
 
