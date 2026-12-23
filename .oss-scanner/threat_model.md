@@ -120,11 +120,11 @@ These follow our published advisories, which use CVSS 3.1.
   `URI.parse`, `#normalize` or matching against commonly used templates for
   seconds, or a URI where `#host` returns a different host from the one in
   `#to_s`.
-- **Medium**: serious, but depends on how the application uses Addressable.
-  For example, stalling matching for particular template shapes, taking
-  seconds for an input of tens of kilobytes, or a host, port, userinfo or path
-  that changes when normalized or serialized, which matters to an application
-  that checks one form and uses another.
+- **Medium**: potentially serious, but depends on how the application uses
+  Addressable. For example, stalling matching for particular template shapes,
+  taking seconds for an input of tens of kilobytes, or a host, port, userinfo
+  or path that changes when normalized or serialized, which matters to an
+  application that checks one form and uses another.
 - **Low**: limited impact or several conditions. For example, a slowdown that
   needs hundreds of kilobytes or an untrusted template pattern, deceptive
   display that misleads a person but not a program, or a result that is only
