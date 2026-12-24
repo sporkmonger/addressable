@@ -144,7 +144,18 @@ module Addressable
 
     SLASH = '/'
     IP_LITERAL = /\A\[.*\]\z/m
-    private_constant :IP_LITERAL
+    SIMPLE_ASCII_HOST = /\A[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?)*\z/
+    SIMPLE_ASCII_SCHEME = /\A[a-z][a-z0-9\.\+\-]*\z/
+    SIMPLE_ASCII_PATH = /\A\/[a-zA-Z0-9\-\._~\/]*\z/
+    SIMPLE_ASCII_QUERY = /\A[a-zA-Z0-9\-\._~=&]+\z/
+    DEFAULT_ROOT_PATH_SCHEMES = {
+      "http" => true,
+      "https" => true,
+      "ftp" => true,
+      "tftp" => true
+    }.freeze
+    private_constant :IP_LITERAL, :SIMPLE_ASCII_HOST, :SIMPLE_ASCII_SCHEME,
+      :SIMPLE_ASCII_PATH, :SIMPLE_ASCII_QUERY, :DEFAULT_ROOT_PATH_SCHEMES
     EMPTY_STR = ''
 
     URIREGEX = /^(([^:\/?#]+):)?(\/\/([^\/?#]*))?([^?#]*)(\?([^#]*))?(#(.*))?$/
@@ -195,49 +206,56 @@ module Addressable
       # If a URI object is passed, just return itself.
       return uri.dup if uri.kind_of?(self)
 
-      # If a URI object of the Ruby standard library variety is passed,
-      # convert it to a string, then parse the string.
-      # We do the check this way because we don't want to accidentally
-      # cause a missing constant exception to be thrown.
-      if uri.class.name =~ /^URI\b/
-        uri = uri.to_s
+      unless uri.is_a?(String)
+        # If a URI object of the Ruby standard library variety is passed,
+        # convert it to a string, then parse the string.
+        # We do the check this way because we don't want to accidentally
+        # cause a missing constant exception to be thrown.
+        if uri.class.name =~ /^URI\b/
+          uri = uri.to_s
+        end
+
+        # Otherwise, convert to a String
+        begin
+          uri = uri.to_str
+        rescue TypeError, NoMethodError
+          raise TypeError, "Can't convert #{uri.class} into String."
+        end unless uri.is_a?(String)
       end
 
-      # Otherwise, convert to a String
-      begin
-        uri = uri.to_str
-      rescue TypeError, NoMethodError
-        raise TypeError, "Can't convert #{uri.class} into String."
-      end unless uri.is_a?(String)
-
       # This Regexp supplied as an example in RFC 3986, and it works great.
-      scan = uri.scan(URIREGEX)
-      fragments = scan[0]
-      scheme = fragments[1]
-      authority = fragments[3]
-      path = fragments[4]
-      query = fragments[6]
-      fragment = fragments[8]
+      match = URIREGEX.match(uri)
+      scheme = match[2]
+      authority = match[4]
+      path = match[5]
+      query = match[7]
+      fragment = match[9]
       user = nil
       password = nil
       host = nil
       port = nil
       if authority != nil
-        # The Regexp above doesn't split apart the authority.
-        userinfo = authority[/^([^\[\]]*)@/, 1]
-        if userinfo != nil
-          user = userinfo.strip[/^([^:]*):?/, 1]
-          password = userinfo.strip[/:(.*)$/, 1]
+        has_at = authority.include?("@")
+        has_colon = authority.include?(":")
+        if !has_at && !has_colon
+          host = authority
+        else
+          if has_at
+            userinfo = authority[/^([^\[\]]*)@/, 1]
+            if userinfo != nil
+              stripped = userinfo.strip
+              user = stripped[/^([^:]*):?/, 1]
+              password = stripped[/:(.*)$/, 1]
+            end
+          end
+
+          host = has_at ? authority.sub(/^([^\[\]]*)@/, EMPTY_STR) : authority
+          if has_colon
+            host = host.sub(/:([^:@\[\]]*?)$/, EMPTY_STR)
+            port = authority[/:([^:@\[\]]*?)$/, 1]
+            port = nil if port == EMPTY_STR
+          end
         end
-
-        host = authority.sub(
-          /^([^\[\]]*)@/, EMPTY_STR
-        ).sub(
-          /:([^:@\[\]]*?)$/, EMPTY_STR
-        )
-
-        port = authority[/:([^:@\[\]]*?)$/, 1]
-        port = nil if port == EMPTY_STR
       end
 
       return new(
@@ -495,7 +513,7 @@ module Addressable
         raise TypeError, "Can't convert #{component.class} into String."
       end if !component.is_a? String
 
-      if ![String, Regexp].include?(character_class.class)
+      unless character_class.instance_of?(String) || character_class.instance_of?(Regexp)
         raise TypeError,
           "Expected String or Regexp, got #{character_class.inspect}"
       end
@@ -556,7 +574,7 @@ module Addressable
       rescue NoMethodError, TypeError
         raise TypeError, "Can't convert #{uri.class} into String."
       end if !uri.is_a? String
-      if ![String, ::Addressable::URI].include?(return_type)
+      unless return_type == String || return_type == ::Addressable::URI
         raise TypeError,
           "Expected Class (String or Addressable::URI), " +
           "got #{return_type.inspect}"
@@ -567,14 +585,26 @@ module Addressable
       # result is built from the string's bytes and given its encoding once.
       # A string that can't be searched as it is raises as it did, from
       # gsub on the string itself.
-      source = encoding.ascii_compatible? && uri.valid_encoding? ? uri.b : uri
-      result = source.gsub(/%[0-9a-f]{2}/i) do |sequence|
-        c = sequence[1..3].to_i(16).chr
-        c.force_encoding(encoding)
-        leave_encoded.include?(c) ? sequence : c.force_encoding(source.encoding)
+      if encoding.ascii_compatible? && uri.valid_encoding?
+        if !uri.include?("%")
+          result = uri.dup.force_encoding(Encoding::UTF_8)
+        else
+          source = uri.b
+          result = source.gsub(/%[0-9a-f]{2}/i) do |sequence|
+            c = sequence[1..3].to_i(16).chr
+            c.force_encoding(encoding)
+            leave_encoded.include?(c) ? sequence : c.force_encoding(source.encoding)
+          end
+          result.force_encoding(Encoding::UTF_8)
+        end
+      else
+        result = uri.gsub(/%[0-9a-f]{2}/i) do |sequence|
+          c = sequence[1..3].to_i(16).chr
+          c.force_encoding(encoding)
+          leave_encoded.include?(c) ? sequence : c.force_encoding(uri.encoding)
+        end
+        result.force_encoding(Encoding::UTF_8)
       end
-
-      result.force_encoding(Encoding::UTF_8)
       if return_type == String
         return result
       elsif return_type == ::Addressable::URI
@@ -645,7 +675,7 @@ module Addressable
         raise TypeError, "Can't convert #{component.class} into String."
       end if !component.is_a? String
 
-      if ![String, Regexp].include?(character_class.class)
+      unless character_class.instance_of?(String) || character_class.instance_of?(Regexp)
         raise TypeError,
           "Expected String or Regexp, got #{character_class.inspect}"
       end
@@ -948,7 +978,8 @@ module Addressable
 
       reset_ivs
 
-      defer_validation do
+      @validation_deferred = true
+      begin
         # Bunch of crazy logic required because of the composite components
         # like userinfo and authority.
         self.scheme = options[:scheme] unless options[:scheme].nil?
@@ -964,7 +995,10 @@ module Addressable
           self.query_values = options[:query_values]
         end
         self.fragment = options[:fragment] unless options[:fragment].nil?
+      ensure
+        @validation_deferred = false
       end
+      validate
 
       to_s # force path validation
     end
@@ -991,11 +1025,16 @@ module Addressable
     def normalized_scheme
       return nil unless self.scheme
       if @normalized_scheme == NONE
-        @normalized_scheme = if self.scheme =~ /^\s*ssh\+svn\s*$/i
+        scheme = self.scheme
+        @normalized_scheme = if scheme.instance_of?(String) &&
+            scheme.ascii_only? && scheme =~ SIMPLE_ASCII_SCHEME &&
+            scheme != "ssh+svn"
+          scheme.dup.force_encoding(Encoding::UTF_8)
+        elsif scheme =~ /^\s*ssh\+svn\s*$/i
           "svn+ssh".dup
         else
           Addressable::URI.normalize_component(
-            self.scheme.strip.downcase,
+            scheme.strip.downcase,
             Addressable::URI::NormalizeCharacterClasses::SCHEME
           )
         end
@@ -1019,7 +1058,6 @@ module Addressable
         raise InvalidURIError, "Invalid scheme format: '#{new_scheme}'"
       end
       @scheme = new_scheme
-      @scheme = nil if @scheme.to_s.strip.empty?
 
       # Reset dependent values
       @normalized_scheme = NONE
@@ -1230,8 +1268,12 @@ module Addressable
       return nil unless self.host
 
       @normalized_host ||= begin
-        if !self.host.strip.empty?
-          host = self.host.strip.downcase
+        raw_host = self.host
+        if raw_host.instance_of?(String) && raw_host.ascii_only? &&
+            raw_host =~ SIMPLE_ASCII_HOST && !raw_host.include?("xn--")
+          raw_host.dup.force_encoding(Encoding::UTF_8)
+        elsif !raw_host.strip.empty?
+          host = raw_host.strip.downcase
           unencoded = URI.unencode_component(host)
           # Bytes that aren't valid UTF-8 can't be converted to a domain
           # name, so they stay pct-encoded. So does a host IDNA rejects: it
@@ -1245,7 +1287,7 @@ module Addressable
             begin
               ::Addressable::IDNA.to_ascii(unencoded.downcase).gsub('%', '%25')
             rescue *::Addressable::IDNA::CONVERSION_ERRORS
-              self.host.strip.tr("A-Z", "a-z")
+              raw_host.strip.tr("A-Z", "a-z")
             end
           else
             host
@@ -1259,7 +1301,7 @@ module Addressable
           # an IP literal when the normalized URI is parsed again.
           result = Addressable::URI.normalize_component(
             result,
-            if IP_LITERAL =~ self.host
+            if IP_LITERAL =~ raw_host
               NormalizeCharacterClasses::HOST
             else
               NormalizeCharacterClasses::REG_NAME
@@ -1361,11 +1403,11 @@ module Addressable
       self.host && @authority ||= begin
         authority = String.new
         if self.userinfo != nil
-          authority << "#{self.userinfo}@"
+          authority << self.userinfo << "@"
         end
         authority << self.host
         if self.port != nil
-          authority << ":#{self.port}"
+          authority << ":" << self.port.to_s
         end
         authority
       end
@@ -1380,11 +1422,11 @@ module Addressable
       @normalized_authority ||= begin
         authority = String.new
         if self.normalized_userinfo != nil
-          authority << "#{self.normalized_userinfo}@"
+          authority << self.normalized_userinfo << "@"
         end
         authority << self.normalized_host
         if self.normalized_port != nil
-          authority << ":#{self.normalized_port}"
+          authority << ":" << self.normalized_port.to_s
         end
         authority
       end
@@ -1684,24 +1726,31 @@ module Addressable
     def normalized_path
       @normalized_path ||= begin
         path = self.path.to_s
-        # String#split(delimiter, -1) uses the more strict splitting behavior
-        # found by default in Python.
-        result = path.strip.split(SLASH, -1).map do |segment|
-          Addressable::URI.normalize_component(
-            segment,
-            NormalizeByPosition::PCHAR,
-            NormalizeByPosition::LEAVE_IN_SEGMENT
-          )
-        end.join(SLASH)
+        if path.empty?
+          DEFAULT_ROOT_PATH_SCHEMES[self.normalized_scheme] ? SLASH.dup : EMPTY_STR.dup
+        elsif path.instance_of?(String) && path.ascii_only? &&
+            path =~ SIMPLE_ASCII_PATH && !path.include?("/.")
+          path.dup.force_encoding(Encoding::UTF_8)
+        else
+          # String#split(delimiter, -1) uses the more strict splitting behavior
+          # found by default in Python.
+          result = path.strip.split(SLASH, -1).map do |segment|
+            Addressable::URI.normalize_component(
+              segment,
+              NormalizeByPosition::PCHAR,
+              NormalizeByPosition::LEAVE_IN_SEGMENT
+            )
+          end.join(SLASH)
 
-        result = NormalizeByPosition.encode_relative_colons(
-          URI.normalize_path(result), self.scheme
-        )
-        if result.empty? &&
-            ["http", "https", "ftp", "tftp"].include?(self.normalized_scheme)
-          result = SLASH.dup
+          result = NormalizeByPosition.encode_relative_colons(
+            URI.normalize_path(result), self.scheme
+          )
+          if result.empty? &&
+              DEFAULT_ROOT_PATH_SCHEMES[self.normalized_scheme]
+            result = SLASH.dup
+          end
+          result
         end
-        result
       end
       # All normalized values should be UTF-8
       force_utf8_encoding_if_needed(@normalized_path)
@@ -1717,7 +1766,7 @@ module Addressable
         raise TypeError, "Can't convert #{new_path.class} into String."
       end
       @path = (new_path || EMPTY_STR).to_str
-      if !@path.empty? && @path[0..0] != SLASH && host != nil
+      if !@path.empty? && !@path.start_with?(SLASH) && host != nil
         @path = "/#{@path}"
       end
 
@@ -1761,6 +1810,11 @@ module Addressable
     def normalized_query(*flags)
       return nil unless self.query
       return @normalized_query if flags.empty? && @normalized_query != NONE
+      if flags.empty? && self.query.instance_of?(String) &&
+          self.query.ascii_only? && self.query =~ SIMPLE_ASCII_QUERY
+        @normalized_query = self.query.dup.force_encoding(Encoding::UTF_8)
+        return @normalized_query
+      end
       normalized_query = begin
         pairs = query.split("&", -1)
         pairs.delete_if(&:empty?).uniq! if flags.include?(:compacted)
@@ -2025,7 +2079,7 @@ module Addressable
     #   <code>false</code> otherwise.
     def ip_based?
       if self.scheme
-        return URI.ip_based_schemes.include?(
+        return URI.port_mapping.key?(
           self.scheme.strip.downcase)
       end
       return false
@@ -2527,11 +2581,19 @@ module Addressable
       end
       @uri_string ||= begin
         uri_string = String.new
-        uri_string << "#{self.scheme}:" if self.scheme != nil
-        uri_string << "//#{self.authority}" if self.authority != nil
+        if self.scheme != nil
+          uri_string << self.scheme << ":"
+        end
+        if self.authority != nil
+          uri_string << "//" << self.authority
+        end
         uri_string << self.path.to_s
-        uri_string << "?#{self.query}" if self.query != nil
-        uri_string << "##{self.fragment}" if self.fragment != nil
+        if self.query != nil
+          uri_string << "?" << self.query
+        end
+        if self.fragment != nil
+          uri_string << "#" << self.fragment
+        end
         uri_string.force_encoding(Encoding::UTF_8)
         uri_string
       end
@@ -2625,6 +2687,7 @@ module Addressable
       # the running time is linear in the length of the path.
 
       return if path.nil?
+      return path.dup if path.ascii_only? && !path.include?(".")
       segments = path.split(SLASH, -1)
       return path.dup if segments.empty?
 
@@ -2673,9 +2736,10 @@ module Addressable
     # Ensures that the URI is valid.
     def validate
       return if !!@validation_deferred
-      if self.scheme != nil && self.ip_based? &&
+      if self.scheme != nil &&
           (self.host == nil || self.host.empty?) &&
-          (self.path == nil || self.path.empty?)
+          (self.path == nil || self.path.empty?) &&
+          self.ip_based?
         raise InvalidURIError,
           "Absolute URI missing hierarchical segment: '#{self.to_s}'"
       end
@@ -2692,13 +2756,13 @@ module Addressable
           raise InvalidURIError, "Hostname not supplied: '#{self.to_s}'"
         end
       end
-      if self.path != nil && !self.path.empty? && self.path[0..0] != SLASH &&
+      if self.path != nil && !self.path.empty? && !self.path.start_with?(SLASH) &&
           self.authority != nil
         raise InvalidURIError,
           "Cannot have a relative path with an authority set: '#{self.to_s}'"
       end
       if self.path != nil && !self.path.empty? &&
-          self.path[0..1] == SLASH + SLASH && self.authority == nil
+          self.path.start_with?("//") && self.authority == nil
         raise InvalidURIError,
           "Cannot have a path with two leading slashes " +
           "without an authority set: '#{self.to_s}'"
@@ -2713,7 +2777,7 @@ module Addressable
       end
       # Outside an IP literal, a colon would be read as the port delimiter
       # when the URI is serialized and parsed again.
-      if !self.host.nil? && self.host.include?(":") && self.host[0] != "["
+      if !self.host.nil? && self.host.include?(":") && !self.host.start_with?("[")
         raise InvalidURIError,
           "A colon in a host must be inside the brackets of an IP literal: " +
           "'#{self.host.to_s}'"

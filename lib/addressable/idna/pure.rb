@@ -209,6 +209,9 @@ module Addressable
     # RFC 5890 and RFC 5891).
     def self.to_ascii(input)
       input = input.to_s unless input.is_a?(String)
+      if input.instance_of?(String) && input.ascii_only?
+        return input.dup.force_encoding(Encoding::ASCII_8BIT)
+      end
       input = input.dup.force_encoding(Encoding::UTF_8)
       # A label made only of characters that nameprep maps to nothing would
       # be left empty, so it's invalid, as it is for libidn. A label that's

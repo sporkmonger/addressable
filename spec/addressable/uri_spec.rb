@@ -9017,3 +9017,43 @@ describe Addressable::URI, "when given a port" do
     )
   end
 end
+
+describe Addressable::URI, "ASCII normalization and parsing fast paths" do
+  it "returns mutable UTF-8 strings from ASCII host, path, query, and scheme normalization" do
+    uri = Addressable::URI.parse(
+      "https://docs.example.com/en/docs/index.html?utm=1&page=2".encode(Encoding::US_ASCII).freeze
+    )
+    normalized = uri.normalize
+    expect(normalized.to_s).to eq("https://docs.example.com/en/docs/index.html?utm=1&page=2")
+    [
+      normalized.scheme,
+      normalized.host,
+      normalized.path,
+      normalized.query
+    ].each do |component|
+      expect(component.encoding).to eq(Encoding::UTF_8)
+      expect(component).not_to be_frozen
+    end
+  end
+
+  it "still handles edge cases outside ASCII fast paths" do
+    expect(Addressable::URI.parse("https://EXAMPLE.COM./a/./b/../c?x=1+2&y=a%20b").normalize.to_s).to eq(
+      "https://example.com/a/c?x=1+2&y=a%20b"
+    )
+    expect(Addressable::URI.parse("https://example.com/.").normalize.path).to eq("/")
+    expect(Addressable::URI.parse("https://example.com/..").normalize.path).to eq("/")
+    expect(Addressable::URI.parse("https://example.com").normalize.path).to eq("/")
+    expect(Addressable::URI.parse("mailto:user@example.com").normalize.path).to eq("user@example.com")
+    expect(Addressable::URI.parse("ssh+svn://example.com/repo").normalize.scheme).to eq("svn+ssh")
+    expect(Addressable::URI.parse("https://xn--bcher-kva.example/").normalize.host).to eq("xn--bcher-kva.example")
+    expect(Addressable::URI.parse("http://user:pass@example.com:8080/p").to_s).to eq("http://user:pass@example.com:8080/p")
+    expect(Addressable::URI.parse("http://user@example.com/p").user).to eq("user")
+    expect(Addressable::URI.parse("http://[::1]:8080/p").port).to eq(8080)
+  end
+
+  it "still respects normalized_query flags" do
+    uri = Addressable::URI.parse("https://example.com/?b=2&&a=1&a=1")
+    expect(uri.normalized_query(:sorted)).to eq("&a=1&a=1&b=2")
+    expect(uri.normalized_query(:compacted, :sorted)).to eq("a=1&b=2")
+  end
+end
