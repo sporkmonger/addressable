@@ -1357,6 +1357,27 @@ describe "Expansion" do
     end
   end
 
+  it "rejects a list used as a value in an associative array" do
+    params = { :service => ["a", "b"], :id => "abc" }
+    template = Addressable::Template.new("/myPath{?params*}")
+    expect do
+      template.expand(:params => params)
+    end.to raise_error(ArgumentError, /params/)
+    expect do
+      Addressable::Template.new("{?params}").partial_expand(:params => params)
+    end.to raise_error(ArgumentError, /params/)
+  end
+
+  it "lets a custom processor transform a multivalued parameter" do
+    processor = Object.new
+    processor.define_singleton_method(:transform) do |_name, value|
+      value["service"].join(",")
+    end
+    template = Addressable::Template.new("{?params}")
+    expect(template.expand({:params => {"service" => ["a", "b"]}},
+      processor).to_s).to eq("?params=a,b")
+  end
+
   # RFC 6570 section 2.3: a list or associative array with no defined
   # members is undefined, and undefined (nil) members are left out.
   context "undefined list and associative array members" do
