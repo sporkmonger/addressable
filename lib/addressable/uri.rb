@@ -2486,7 +2486,7 @@ module Addressable
         components.each do |component|
           duplicated_uri.send((component.to_s + "=").to_sym, nil)
         end
-        duplicated_uri.user = duplicated_uri.normalized_user
+        duplicated_uri.user = nil if duplicated_uri.normalized_user.nil?
       end
       duplicated_uri
     end

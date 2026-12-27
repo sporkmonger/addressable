@@ -2196,6 +2196,13 @@ describe Addressable::URI, "when parsed from " +
     expect(@uri.omit(:password).to_s).to eq("http://example.com")
   end
 
+  it "should leave the user as written when other components are omitted" do
+    uri = Addressable::URI.parse("http://us%65r:p@example.com/#f")
+    expect(uri.omit(:fragment).to_s).to eq("http://us%65r:p@example.com/")
+    uri = Addressable::URI.parse("http://u$er@example.com/#f")
+    expect(uri.omit(:fragment).to_s).to eq("http://u$er@example.com/")
+  end
+
   it "should have the correct user/pass after repeated assignment" do
     @uri.user = nil
     expect(@uri.user).to eq(nil)

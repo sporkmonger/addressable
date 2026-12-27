@@ -1,5 +1,13 @@
 # Changelog
 
+## Addressable 2.11.0 (unreleased) <a name="v2.11.0">
+
+### `Addressable::URI`
+
+- Fix `#omit` and `#omit!` re-encoding the user they keep: `http://us%65r@example.com/#f` with the fragment omitted gives `http://us%65r@example.com/`, not `http://user@example.com/` ([#742])
+
+[#742]: https://github.com/sporkmonger/addressable/pull/742
+
 ## Addressable 2.10.0 <a name="v2.10.0">
 
 ### Breaking changes
