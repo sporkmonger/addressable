@@ -2483,7 +2483,13 @@ module Addressable
       end
       duplicated_uri = self.dup
       duplicated_uri.defer_validation do
-        components.each do |component|
+        # A URI can't carry a password without a user, so clearing the user
+        # while the password is still set leaves an empty user behind instead
+        # of removing it. Clear the user last, after any omitted password is
+        # already gone, so that it can actually be dropped.
+        ordered = components.reject { |c| c == :user } +
+          components.select { |c| c == :user }
+        ordered.each do |component|
           duplicated_uri.send((component.to_s + "=").to_sym, nil)
         end
         duplicated_uri.user = duplicated_uri.normalized_user

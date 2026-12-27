@@ -1941,6 +1941,33 @@ describe Addressable::URI, "when heuristically parsed from " +
 end
 
 describe Addressable::URI, "when parsed from " +
+    "'https://user:password@dev.domain.com'" do
+  before do
+    @uri = Addressable::URI.parse("https://user:password@dev.domain.com")
+  end
+
+  it "should omit the scheme, userinfo and host without raising" do
+    expect(
+      @uri.omit(:scheme, :port, :user, :password, :host).to_s
+    ).to eq("")
+  end
+
+  it "should not leave an empty user when the scheme and userinfo " +
+      "are omitted together" do
+    result = @uri.omit(:scheme, :user, :password)
+    expect(result.user).to eq(nil)
+    expect(result.password).to eq(nil)
+    expect(result.to_s).to eq("//dev.domain.com")
+  end
+
+  it "should drop the userinfo when the user and password are omitted" do
+    result = @uri.omit(:user, :password)
+    expect(result.user).to eq(nil)
+    expect(result.to_s).to eq("https://dev.domain.com")
+  end
+end
+
+describe Addressable::URI, "when parsed from " +
     "'http://example.com'" do
   before do
     @uri = Addressable::URI.parse("http://example.com")
