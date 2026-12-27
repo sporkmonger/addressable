@@ -192,6 +192,49 @@ describe Addressable::URI, "when created with a scheme but no hierarchical " +
   end
 end
 
+describe Addressable::URI, "when parsed from " +
+    "'https://u$er!:pa$s@example.com'" do
+  before do
+    @uri = Addressable::URI.parse("https://u$er!:pa$s@example.com")
+  end
+
+  # RFC 3986 section 3.2.1: the userinfo subcomponent permits unreserved
+  # characters and sub-delims ("!", "$", "&", "'", "(", ")", "*", "+", ",",
+  # ";", "=") unescaped. Normalizing them away changes where the URI points.
+  it "should not percent-encode sub-delims in #normalized_user" do
+    expect(@uri.normalized_user).to eq("u$er!")
+  end
+
+  it "should not percent-encode sub-delims in #normalized_password" do
+    expect(@uri.normalized_password).to eq("pa$s")
+  end
+
+  it "should not percent-encode sub-delims in #normalized_userinfo" do
+    expect(@uri.normalized_userinfo).to eq("u$er!:pa$s")
+  end
+
+  it "should preserve sub-delims when normalized" do
+    expect(@uri.normalize.to_s).to eq("https://u$er!:pa$s@example.com/")
+  end
+end
+
+describe Addressable::URI, "when the userinfo contains gen-delims " +
+    "and a colon" do
+  before do
+    @uri = Addressable::URI.parse("https://a@b:c:d@example.com")
+  end
+
+  it "should still percent-encode '@' (a gen-delim) in #normalized_user" do
+    expect(@uri.normalized_user).to eq("a%40b")
+  end
+
+  it "should still percent-encode ':' and '@' in #normalized_password" do
+    # ":" delimits the user from the password, so it is not permitted
+    # unescaped within either component.
+    expect(@uri.normalized_password).to eq("c%3Ad")
+  end
+end
+
 describe Addressable::URI, "quote handling" do
   describe 'in host name' do
     it "should raise an error for single quote" do
@@ -2175,9 +2218,9 @@ describe Addressable::URI, "when parsed from " +
   it "should have the correct username after assignment" do
     @uri.user = "user@123!"
     expect(@uri.user).to eq("user@123!")
-    expect(@uri.normalized_user).to eq("user%40123%21")
+    expect(@uri.normalized_user).to eq("user%40123!")
     expect(@uri.password).to eq(nil)
-    expect(@uri.normalize.to_s).to eq("http://user%40123%21@example.com/")
+    expect(@uri.normalize.to_s).to eq("http://user%40123!@example.com/")
   end
 
   it "should have the correct password after assignment" do
@@ -2190,9 +2233,9 @@ describe Addressable::URI, "when parsed from " +
   it "should have the correct password after assignment" do
     @uri.password = "%23secret@123!"
     expect(@uri.password).to eq("%23secret@123!")
-    expect(@uri.normalized_password).to eq("%23secret%40123%21")
+    expect(@uri.normalized_password).to eq("%23secret%40123!")
     expect(@uri.user).to eq("")
-    expect(@uri.normalize.to_s).to eq("http://:%23secret%40123%21@example.com/")
+    expect(@uri.normalize.to_s).to eq("http://:%23secret%40123!@example.com/")
     expect(@uri.omit(:password).to_s).to eq("http://example.com")
   end
 

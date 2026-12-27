@@ -66,6 +66,10 @@ module Addressable
       # A registered name has no ":", "[" or "]": those only delimit an IP
       # literal and the port.
       REG_NAME = /[^#{CharacterClasses::UNRESERVED + CharacterClasses::SUB_DELIMS}]/
+      # The "user" and "password" components of userinfo permit unreserved
+      # characters and sub-delims unescaped (RFC 3986 section 3.2.1). ":" is
+      # excluded because it delimits the two components.
+      USERINFO = /[^#{CharacterClasses::UNRESERVED + CharacterClasses::SUB_DELIMS}]/
       UNRESERVED = /[^#{CharacterClasses::UNRESERVED}]/
       PCHAR = /[^#{CharacterClasses::PCHAR}]/
       SCHEME = /[^#{CharacterClasses::SCHEME}]/
@@ -1054,7 +1058,7 @@ module Addressable
         else
           Addressable::URI.normalize_component(
             self.user.strip,
-            Addressable::URI::NormalizeCharacterClasses::UNRESERVED
+            Addressable::URI::NormalizeCharacterClasses::USERINFO
           )
         end
       end
@@ -1110,7 +1114,7 @@ module Addressable
         else
           Addressable::URI.normalize_component(
             self.password.strip,
-            Addressable::URI::NormalizeCharacterClasses::UNRESERVED
+            Addressable::URI::NormalizeCharacterClasses::USERINFO
           )
         end
       end

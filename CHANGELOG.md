@@ -1,5 +1,13 @@
 # Changelog
 
+## Addressable 2.11.0 (unreleased) <a name="v2.11.0">
+
+### `Addressable::URI`
+
+- Stop percent-encoding sub-delims (`!`, `$`, `&`, `'`, `(`, `)`, `*`, `+`, `,`, `;`, `=`) in `#normalized_user`, `#normalized_password` and `#normalized_userinfo`, which RFC 3986 permits unescaped in userinfo: `https://u$er!@example.com` normalizes to itself, not `https://u%24er%21@example.com` ([#548])
+
+[#548]: https://github.com/sporkmonger/addressable/issues/548
+
 ## Addressable 2.10.0 <a name="v2.10.0">
 
 ### Breaking changes
