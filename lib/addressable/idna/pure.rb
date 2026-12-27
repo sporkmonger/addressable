@@ -16,11 +16,11 @@
 #    limitations under the License.
 #++
 
-
+require "addressable/idna/core"
 require "addressable/unicode_normalization"
 
-module Addressable
-  module IDNA
+module Addressable::IDNA
+  module Pure
     # This module is loosely based on idn_actionmailer by Mick Staugaard,
     # the unicode library by Yoshida Masato, and the punycode implementation
     # by Kazuhiro Nishiyama.  Most of the code was copied verbatim, but
@@ -88,19 +88,6 @@ module Addressable
       # U+200D, U+2060 and U+FEFF are in C.2.2)
       "\u00AD\u034F\u1806\u180B-\u180D\uFE00-\uFE0F"
     ].join + "]")
-
-    # Characters that change how a label displays without being visible
-    # themselves: controls, format characters such as bidi overrides and
-    # isolates, and default ignorable code points, including those added to
-    # Unicode after the version nameprep is based on. Format characters that
-    # are also default ignorable are left out of the second set, since Ruby
-    # warns about a duplicated range in a character class.
-    DISPLAY_CHANGING = /[\p{Cc}\p{Cf}[\p{Default_Ignorable_Code_Point}&&\P{Cf}]]/
-
-    # The label separators of IDNA2003 (Section 3.1 of RFC 3490, since
-    # obsoleted by RFC 5890 and RFC 5891). A label that decodes to one of
-    # them would display as two labels.
-    LABEL_SEPARATORS = /[.\u3002\uFF0E\uFF61]/
 
     # Characters with the bidirectional category R or AL (Table D.1 of
     # RFC 3454, since obsoleted by PRECIS, RFC 8264).
@@ -187,20 +174,10 @@ module Addressable
       "\u{100000}-\u{10FFFD}"
     ].join + "]")
 
-    # A host name has only ASCII letters, digits and hyphens, and doesn't
-    # start or end with a hyphen. RFC 3987 says to check an IRI's host names
-    # with these rules (STD3, section 4.1 of RFC 3490), so a label that
-    # decodes to anything else isn't displayed.
-    NOT_STD3 = /[\x00-\x2C\x2E\x2F\x3A-\x40\x5B-\x60\x7B-\x7F]|\A-|-\z/
-
     # Characters that nameprep maps to nothing (table B.1 of RFC 3454), such
     # as SOFT HYPHEN and ZERO WIDTH JOINER.
     MAPPED_TO_NOTHING =
       /[\u00AD\u034F\u1806\u180B-\u180D\u200B-\u200D\u2060\uFE00-\uFE0F\uFEFF]/
-
-    # A label is empty after nameprep or breaks the bidi rule, as libidn
-    # reports with IDN::Idna::IdnaError.
-    class InvalidLabel < StandardError; end
 
     # :startdoc:
 
@@ -222,7 +199,7 @@ module Addressable
           "to nothing."
       end
       input = input.gsub(MAPPED_TO_NOTHING, '')
-      input = UnicodeNormalization.normalize(input, :nfkc)
+      input = Addressable::UnicodeNormalization.normalize(input, :nfkc)
       # NFKC maps U+FF0E to a dot and U+FF61 to U+3002. Map U+3002 to a dot
       # too, so that each label separator of IDNA2003 (Section 3.1 of
       # RFC 3490) separates labels.
@@ -4607,18 +4584,6 @@ module Addressable
       "PQRSTUVWXYZ[\\]^_" +
       "`abcdefghijklmno" +
       "pqrstuvwxyz{|}~\n"
-
-    # Input is invalid.
-    class PunycodeBadInput < StandardError; end
-    # Output would exceed the space provided.
-    class PunycodeBigOutput < StandardError; end
-    # Input needs wider integers to process.
-    class PunycodeOverflow < StandardError; end
-
-    # The errors .to_ascii raises for a domain name it can't convert.
-    CONVERSION_ERRORS = [
-      InvalidLabel, PunycodeBadInput, PunycodeBigOutput, PunycodeOverflow
-    ].freeze
 
     def self.punycode_encode(unicode)
       unicode = unicode.to_s unless unicode.is_a?(String)

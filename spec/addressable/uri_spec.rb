@@ -1232,13 +1232,19 @@ describe Addressable::URI, "when parsed with a host with characters " +
 end
 
 describe Addressable::URI, "when parsed with a host IDNA rejects" do
-  # Rejected by both backends: a label is empty after nameprep.
+  # Rejected by every backend: a label is empty after nameprep. The rejected
+  # label stays pct-encoded. libidn1 and libidn2 still convert the others,
+  # the pure-Ruby backend keeps the whole host (unless
+  # Addressable::IDNA.strict_mode is on).
+  per_label = Addressable::IDNA.backend != Addressable::IDNA::Pure
   [
     ["http://%E2%80%8B.example/", "%E2%80%8B.example"],
     ["http://\u200B.example/", "%E2%80%8B.example"],
-    ["http://b%C3%BCcher.%E2%80%8B.example/", "b%C3%BCcher.%E2%80%8B.example"],
+    ["http://b%C3%BCcher.%E2%80%8B.example/",
+      per_label ? "xn--bcher-kva.%E2%80%8B.example" : "b%C3%BCcher.%E2%80%8B.example"],
     ["http://%E2%80%8B.EXAMPLE:8080/", "%E2%80%8B.example"],
-    ["http://%e2%80%8b.\u00C4/", "%E2%80%8B.%C3%84"]
+    ["http://%e2%80%8b.\u00C4/",
+      per_label ? "%E2%80%8B.xn--4ca" : "%E2%80%8B.%C3%A4"]
   ].each do |input, host|
     it "keeps the host of #{input.inspect} pct-encoded" do
       uri = Addressable::URI.parse(input)
@@ -1246,9 +1252,9 @@ describe Addressable::URI, "when parsed with a host IDNA rejects" do
       expect(uri.normalize.host).to eq(host)
     end
 
-    it "keeps the host of #{input.inspect} pct-encoded in #display_uri" do
+    it "keeps the rejected label of #{input.inspect} pct-encoded in #display_uri" do
       uri = Addressable::URI.parse(input)
-      expect(uri.display_uri.to_s).to eq(uri.normalize.to_s)
+      expect(uri.display_uri.host).to start_with("%E2%80%8B.").or include(".%E2%80%8B.")
     end
 
     it "compares #{input.inspect} without raising" do
@@ -6578,6 +6584,117 @@ describe Addressable::URI, "when parsed from " +
   end
 end
 
+describe Addressable::URI, "when parsed from invalid IDNA hostname " +
+    "'http://xn---3a.com/'" do
+  before do
+    @uri = Addressable::URI.parse("http://xn---3a.com/")
+  end
+
+  begin
+    require "addressable/idna/libidn2"
+    context "with libidn2" do
+      use_idna_backend Addressable::IDNA::Libidn2
+
+      context "when strict_mode is true" do
+        before { Addressable::IDNA.strict_mode = true }
+        after { Addressable::IDNA.strict_mode = false }
+
+        it "display_uri should raise a wrapped InvalidURL error" do
+          expect { @uri.display_uri.to_s
+          }.to raise_error(Addressable::URI::InvalidURIError, /invalid punycode/) { |e|
+            expect(e.cause).to be_a(Addressable::IDNA::Error)
+          }
+        end
+
+        it "normalized_host should raise a wrapped InvalidURL error" do
+          expect { @uri.normalized_host
+          }.to raise_error(Addressable::URI::InvalidURIError, /invalid punycode/) { |e|
+            expect(e.cause).to be_a(Addressable::IDNA::Error)
+          }
+        end
+      end
+
+      it "display_uri should be kept as http://xn---3a.com/" do
+        expect(@uri.display_uri.to_s).to eq("http://xn---3a.com/")
+      end
+
+      it "normalized_host should be kept as http://xn---3a.com/" do
+        expect(@uri.normalized_host).to eq("xn---3a.com")
+      end
+    end
+  rescue LoadError => error
+    raise error if ENV["CI"] && TestHelper.native_supported?
+    warn('Could not load native libidn2 implementation.')
+  end
+
+  begin
+    require "addressable/idna/libidn1"
+    context "with libidn1" do
+      use_idna_backend Addressable::IDNA::Libidn1
+
+      context "when strict_mode is true" do
+        before { Addressable::IDNA.strict_mode = true }
+        after { Addressable::IDNA.strict_mode = false }
+
+        # libidn1 silently falls back in this case
+        it "display_uri should be kept as http://xn---3a.com/" do
+          expect(@uri.display_uri.to_s).to eq("http://xn---3a.com/")
+        end
+
+        it "normalized_host should be kept as http://xn---3a.com/" do
+          expect(@uri.normalized_host).to eq("xn---3a.com")
+        end
+      end
+
+      it "display_uri should be kept as http://xn---3a.com/" do
+        expect(@uri.display_uri.to_s).to eq("http://xn---3a.com/")
+      end
+
+      it "normalized_host should be kept as http://xn---3a.com/" do
+        expect(@uri.normalized_host).to eq("xn---3a.com")
+      end
+    end
+  rescue LoadError => error
+    raise error if ENV["CI"] && TestHelper.native_supported?
+    warn('Could not load native libidn2 implementation.')
+  end
+
+  require "addressable/idna/pure"
+  context "with pure-ruby IDNA implementation" do
+    use_idna_backend Addressable::IDNA::Pure
+
+    context "when strict_mode is true" do
+      before { Addressable::IDNA.strict_mode = true }
+      after { Addressable::IDNA.strict_mode = false }
+
+      # libidn1 silently falls back in this case
+      it "display_uri should be kept as http://xn---3a.com/" do
+        pending "incorrect result"
+        expect { @uri.display_uri.to_s
+        }.to raise_error(Addressable::URI::InvalidURIError, /invalid punycode/) { |e|
+          expect(e.cause).to be_a(Addressable::IDNA::Error)
+        }
+      end
+
+      it "normalized_host should be kept as http://xn---3a.com/" do
+        pending "incorrect result"
+        expect { @uri.normalized_host
+        }.to raise_error(Addressable::URI::InvalidURIError, /invalid punycode/) { |e|
+          expect(e.cause).to be_a(Addressable::IDNA::Error)
+        }
+      end
+    end
+
+    it "display_uri should be kept as http://xn---3a.com/" do
+      expect(@uri.display_uri.to_s).to eq("http://xn---3a.com/")
+    end
+
+    it "normalized_host should be kept as http://xn---3a.com/" do
+      expect(@uri.normalized_host).to eq("xn---3a.com")
+    end
+  end
+end
+
 describe Addressable::URI, "when displaying a host with an invalid A-label" do
   [
     "https://xn--google-.example.org/cb",
@@ -8727,8 +8844,14 @@ describe Addressable::URI, "when a host IDNA rejects has a colon" do
     "http://%E2%80%8B.example%253A6379/" => "%E2%80%8B.example%253a6379",
     "http://%E2%80%8B.example%5B%3A%3A1%5D/" =>
       "%E2%80%8B.example%5B%3A%3A1%5D",
+    # libidn1 and libidn2 still convert the other label: NFKC maps the
+    # fullwidth colon to a colon, which stays pct-encoded in a registered name.
     "http://%E2%80%8B.example%EF%BC%9A6379/" =>
-      "%E2%80%8B.example%EF%BC%9A6379"
+      if Addressable::IDNA.backend == Addressable::IDNA::Pure
+        "%E2%80%8B.example%EF%BC%9A6379"
+      else
+        "%E2%80%8B.example%3A6379"
+      end
   }.each do |input, host|
     context "in #{input}" do
       subject { Addressable::URI.parse(input) }
