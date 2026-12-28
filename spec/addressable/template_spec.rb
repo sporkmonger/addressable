@@ -1690,6 +1690,63 @@ describe Addressable::Template do
       })
     end
 
+    context "a path segment with a list (issue #184)" do
+      it "extracts the list from the URI it expands" do
+        template = Addressable::Template.new(
+          "http://{host}{/segments}/{?one,two,bogus}{#fragment}"
+        )
+        mapping = {
+          "host" => "example.com", "segments" => %w(a b c),
+          "one" => "1", "two" => "2", "bogus" => nil, "fragment" => "foo"
+        }
+        uri = template.expand(mapping)
+        expect(uri.to_s).to eq("http://example.com/a,b,c/?one=1&two=2#foo")
+        expect(template.extract(uri)).to eq(mapping)
+      end
+
+      it "splits before decoding and keeps empty members" do
+        template = Addressable::Template.new("{/a,b}")
+        expect(template.extract("/,a%2Cb,,/c%2Cd")).to eq(
+          "a" => ["", "a,b", "", ""], "b" => "c,d"
+        )
+      end
+
+      it "leaves a literal comma and a following variable out of the list" do
+        template = Addressable::Template.new("{/a},end{b}")
+        expect(template.extract("/caf%C3%A9,茶,endx")).to eq(
+          "a" => ["café", "茶"], "b" => "x"
+        )
+      end
+
+      it "keeps encoded members for a processor to restore" do
+        processor = Class.new do
+          def self.restore(name, value)
+            value.reverse
+          end
+        end
+        template = Addressable::Template.new("{/a}")
+        expect(template.extract("/x,y%2Cz", processor)).to eq(
+          "a" => ["y%2Cz", "x"]
+        )
+      end
+
+      it "doesn't split the text matched by a processor's own pattern" do
+        processor = Class.new { def self.match(name) "[a-z,]+" end }
+        template = Addressable::Template.new("{/a}")
+        expect(template.extract("/a,b", processor)).to eq("a" => "a,b")
+      end
+
+      it "doesn't treat an exploded variable or a prefix as a comma list" do
+        expect(Addressable::Template.new("{/a*}").extract("/a,b")).to be_nil
+        expect(Addressable::Template.new("{/a:3}").extract("/a,b")).to be_nil
+      end
+
+      it "rejects an incomplete escape after a long list" do
+        template = Addressable::Template.new("{/a}/end")
+        expect(template.extract("/" + "x," * 10000 + "%2/end")).to be_nil
+      end
+    end
+
     context "issue #137" do
       subject { Addressable::Template.new('/path{?page,per_page}') }
 

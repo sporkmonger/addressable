@@ -1,5 +1,13 @@
 # Changelog
 
+## Addressable 2.11.0 (unreleased) <a name="v2.11.0">
+
+### `Addressable::Template`
+
+- Extract comma-separated lists from path expressions without modifiers in `#match` and `#extract`, so `{/items}` reads `/a,b%2Cc` as `["a", "b,c"]` ([#748])
+
+[#748]: https://github.com/sporkmonger/addressable/pull/748
+
 ## Addressable 2.10.0 <a name="v2.10.0">
 
 ### Breaking changes

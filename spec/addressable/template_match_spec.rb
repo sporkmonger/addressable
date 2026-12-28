@@ -82,7 +82,7 @@ module TemplateMatchSpec
             when '#'
               "#{ RESERVED }*?"
             when '/'
-              "#{ UNRESERVED }*?"
+              varlist =~ /[:*]/ ? "#{UNRESERVED}*?" : "(?:#{UNRESERVED}|,)*?"
             when '.'
               "#{ UNRESERVED.gsub('\.', '') }*?"
             when ';'
@@ -214,6 +214,7 @@ module TemplateMatchSpec
   end
 
   def self.alphabet(operator, *extra)
+    extra << "," if operator == "/"
     ([leader(operator), joiner(operator), "a", "=", "%41"] + extra).
       reject(&:empty?).uniq
   end

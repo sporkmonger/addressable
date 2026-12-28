@@ -45,10 +45,14 @@ module Addressable
       "(?:[#{anything}]|#{non_ascii}|%[a-fA-F0-9][a-fA-F0-9])"
     RESERVED_NO_COMMA =
       "(?:[#{anything.delete(',')}]|#{non_ascii}|%[a-fA-F0-9][a-fA-F0-9])"
+    unreserved = Addressable::URI::CharacterClasses::UNRESERVED
     UNRESERVED =
-      "(?:[#{
-        Addressable::URI::CharacterClasses::UNRESERVED
-      }]|#{non_ascii}|%[a-fA-F0-9][a-fA-F0-9])"
+      "(?:[#{unreserved}]|#{non_ascii}|%[a-fA-F0-9][a-fA-F0-9])"
+    # A comma in a path segment separates list members. A comma in a
+    # member itself is pct-encoded (RFC 6570 section 3.2.6).
+    PATH_LIST =
+      "(?:[#{unreserved},]|#{non_ascii}|%[a-fA-F0-9][a-fA-F0-9])"
+    private_constant :PATH_LIST
     # Reserved and fragment expansion encode every character outside the
     # reserved and unreserved sets, except a "%" that starts a pct-encoded
     # triplet (RFC 6570 section 3.2.3).
@@ -435,6 +439,11 @@ module Addressable
     # <tt>{?a*}</tt> reads <tt>?%61=x</tt> as the pair <tt>%61</tt>, decoded
     # to <tt>a</tt>, not as a list.
     #
+    # In a path expression without modifiers, a raw comma separates list
+    # members: <tt>{/var}</tt> reads <tt>/a,b%2Cc</tt> as
+    # <tt>["a", "b,c"]</tt>. A single member stays a string. A list and an
+    # associative array have the same form, so both give a list.
+    #
     # Label expansion (<tt>{.var}</tt>) leaves a <tt>.</tt> in a value as it
     # is, so a value can only contain <tt>.</tt> where it's clear where it
     # ends: a label expression with one variable that isn't exploded, set off
@@ -535,6 +544,11 @@ module Addressable
     # <tt>{?a*}</tt> reads <tt>?%61=x</tt> as the pair <tt>%61</tt>, decoded
     # to <tt>a</tt>, not as a list.
     #
+    # In a path expression without modifiers, a raw comma separates list
+    # members: <tt>{/var}</tt> reads <tt>/a,b%2Cc</tt> as
+    # <tt>["a", "b,c"]</tt>. A single member stays a string. A list and an
+    # associative array have the same form, so both give a list.
+    #
     # Label expansion (<tt>{.var}</tt>) leaves a <tt>.</tt> in a value as it
     # is, so a value can only contain <tt>.</tt> where it's clear where it
     # ends: a label expression with one variable that isn't exploded, set off
@@ -634,6 +648,7 @@ module Addressable
         expansions.each_with_index do |expansion, expansion_index|
           _, operator, varlist = *expansion.match(EXPRESSION)
           varspecs = varlist.split(',')
+          path_lists = path_list?(operator, varlist)
           if NAMED_OPERATORS.include?(operator)
             named = named_values(
               operator, varspecs, unparsed_values[index, varspecs.size],
@@ -663,6 +678,10 @@ module Addressable
                 value = values[position]
               elsif value && modifier == '*'
                 value = members[position]
+              end
+              if path_lists && value && value.include?(',') &&
+                  !patterns[expansion_index][position]
+                value = value.split(',', -1)
               end
             when ';', '?', '&'
               # An exploded value is an associative array, even when its
@@ -2099,6 +2118,16 @@ module Addressable
     end
 
     ##
+    # Whether each variable can take a comma-separated list. In a path
+    # expression the variables are separated by slashes, so a comma can
+    # only separate members. Splitting from the left assumes all variables
+    # can take the same characters, so keep the scalar rules for expressions
+    # that also have a prefix or an exploded variable.
+    def path_list?(operator, varlist)
+      operator == '/' && varlist !~ /[:*]/
+    end
+
+    ##
     # The characters of TEXT_CHARACTERS that an expression's expansion can
     # contain.
     #
@@ -2107,6 +2136,7 @@ module Addressable
     # @return [Array<String>]
     def contained_characters(expression)
       _, operator, varlist = *expression.match(EXPRESSION)
+      return PATH_LIST_CHARACTERS if path_list?(operator, varlist)
       # A joiner only comes between values.
       CONTAINED_CHARACTERS.fetch([operator, varlist =~ /[,*]/ ? true : false])
     end
@@ -2249,11 +2279,15 @@ module Addressable
             others.include?(character)
         end.freeze
       end.freeze
+    PATH_LIST_CHARACTERS =
+      (CONTAINED_CHARACTERS.fetch(['/', false]) + [',']).freeze
+    private_constant :PATH_LIST_CHARACTERS
     # The characters of TEXT_CHARACTERS that an operator's value can contain.
-    GROUP_CHARACTERS = [RESERVED, UNRESERVED].each_with_object({}) do |group, table|
-      table[group] =
-        TEXT_CHARACTERS.select { |c| c =~ /\A#{group}\z/ }.freeze
-    end.freeze
+    GROUP_CHARACTERS =
+      [RESERVED, UNRESERVED, PATH_LIST].each_with_object({}) do |group, table|
+        table[group] =
+          TEXT_CHARACTERS.select { |c| c =~ /\A#{group}\z/ }.freeze
+      end.freeze
     private_constant :TEXT_CHARACTERS, :CONTAINED_CHARACTERS, :GROUP_CHARACTERS,
       :BUILD_CACHE
 
@@ -2788,6 +2822,7 @@ module Addressable
       return nil if varlist.split(',').last[VARSPEC, 2] == '*'
       literal = literals[index + 1]
       return nil if literal.empty?
+      group ||= PATH_LIST if path_list?(operator, varlist)
       group ||= operator == '+' || operator == '#' ? RESERVED : UNRESERVED
       after = characters_after(index, expressions, literals, index + 2)
       key = [:sets, expressions.object_id, literals.object_id, group,
@@ -3064,6 +3099,7 @@ module Addressable
         joiner = Regexp.escape(JOINERS.fetch(operator, ','))
         varspecs = varlist.split(',')
         results = patterns[index]
+        path_group = path_list?(operator, varlist) ? PATH_LIST : UNRESERVED
         # A ;, ? or & variable that isn't exploded is written as its own
         # name, so a pair in its place can only have the name of one of the
         # expression's variables that aren't exploded. Matching gives each
@@ -3117,7 +3153,7 @@ module Addressable
             when '#'
               "#{ RESERVED }*?"
             when '/'
-              "#{ UNRESERVED }*?"
+              "#{ path_group }*?"
             when '.'
               if dotted_labels[index]
                 # Nothing after the value can continue it, so it takes every
@@ -3276,7 +3312,8 @@ module Addressable
         single = varspecs.size == 1 && varspecs.first[VARSPEC, 2] != '*'
         last_group = case operator
                      when '+', '#' then "#{RESERVED}*?"
-                     when nil, '/' then "#{UNRESERVED}*?"
+                     when nil then "#{UNRESERVED}*?"
+                     when '/' then "#{path_group}*?"
                      when '.'
                        "#{UNRESERVED.gsub('\.', '')}*?" unless dotted_labels[index]
                      end
