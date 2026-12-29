@@ -506,6 +506,14 @@ module Addressable
       # here we need to, so switch to ASCII.
       component = component.dup
       component.force_encoding(Encoding::ASCII_8BIT)
+      if character_class.kind_of?(Regexp) && character_class.fixed_encoding?
+        # The component is matched byte by byte, so a character class that
+        # holds characters outside ASCII has to match bytes as well, or
+        # matching it raises and multi-byte characters are missed.
+        character_class = Regexp.new(
+          character_class.source.b, character_class.options
+        )
+      end
       # Avoiding gsub! because there are edge cases with frozen strings
       component = component.gsub(character_class) do |char|
         SEQUENCE_UPCASED_PERCENT_ENCODING_TABLE[char.ord]
@@ -568,10 +576,40 @@ module Addressable
       # A string that can't be searched as it is raises as it did, from
       # gsub on the string itself.
       source = encoding.ascii_compatible? && uri.valid_encoding? ? uri.b : uri
-      result = source.gsub(/%[0-9a-f]{2}/i) do |sequence|
-        c = sequence[1..3].to_i(16).chr
-        c.force_encoding(encoding)
-        leave_encoded.include?(c) ? sequence : c.force_encoding(source.encoding)
+      # leave_encoded holds characters, and a character may take several
+      # bytes, so a run of triplets is decoded before it's compared whenever
+      # one of the characters is multi-byte. Any other case, which includes
+      # every ASCII character, is compared one byte at a time.
+      leave_encoded_chars = leave_encoded.chars.map { |char| char.b }.
+        sort_by { |char| -char.bytesize }
+      if leave_encoded_chars.all? { |char| char.bytesize == 1 }
+        result = source.gsub(/%[0-9a-f]{2}/i) do |sequence|
+          c = sequence[1..3].to_i(16).chr
+          c.force_encoding(encoding)
+          leave_encoded.include?(c) ? sequence : c.force_encoding(source.encoding)
+        end
+      else
+        result = source.gsub(/%[0-9a-f]{2}(?:%[0-9a-f]{2})*/i) do |sequences|
+          triplets = sequences.scan(/%[0-9a-f]{2}/i)
+          bytes = triplets.map { |triplet| triplet[1..3].to_i(16) }.pack("C*")
+          decoded = "".b
+          index = 0
+          while index < bytes.bytesize
+            first_byte = bytes.getbyte(index)
+            char = leave_encoded_chars.find do |candidate|
+              candidate.getbyte(0) == first_byte &&
+                bytes.byteslice(index, candidate.bytesize) == candidate
+            end
+            if char
+              decoded << triplets[index, char.bytesize].join
+              index += char.bytesize
+            else
+              decoded << bytes.byteslice(index, 1)
+              index += 1
+            end
+          end
+          decoded
+        end
       end
 
       result.force_encoding(Encoding::UTF_8)

@@ -7542,6 +7542,34 @@ describe Addressable::URI, "when normalizing a string but leaving some character
 
     expect(character_class).to eq(character_class_copy)
   end
+
+  it "should leave a multibyte character in leave_encoded encoded with a String character class" do
+    expect(Addressable::URI.normalize_component(
+      "/wiki/%C2%B3", Addressable::URI::CharacterClasses::UNRESERVED, "³"
+    )).to eq("%2Fwiki%2F%C2%B3")
+  end
+
+  it "should leave a multibyte character in leave_encoded alone inside a path" do
+    expect(Addressable::URI.normalize_component(
+      "/wiki/%C2%B3",
+      /[^#{Addressable::URI::CharacterClasses::PATH}%]/,
+      "³%"
+    )).to eq("/wiki/%C2%B3")
+  end
+end
+
+describe Addressable::URI, "when normalizing a component with a multibyte character class" do
+  it "should leave the encoded multibyte character encoded" do
+    expect(Addressable::URI.normalize_component("/wiki/%C2%B3", /[³]/)).to eq(
+      "/wiki/%C2%B3"
+    )
+  end
+
+  it "should encode the unencoded multibyte character" do
+    expect(Addressable::URI.normalize_component("/wiki/³", /[³]/)).to eq(
+      "/wiki/%C2%B3"
+    )
+  end
 end
 
 describe Addressable::URI, "when encoding IP literals" do
@@ -7664,6 +7692,27 @@ describe Addressable::URI, "when partially unencoding a string" do
 
   it "should leave characters in leave_encoded alone" do
     expect(Addressable::URI.unencode('%%25~%7e+%2b', String, '%~+')).to eq('%%25~%7e+%2b')
+  end
+
+  it "should leave multibyte characters in leave_encoded alone" do
+    expect(Addressable::URI.unencode_component('%C2%B3', String, '³')).to eq(
+      '%C2%B3'
+    )
+    expect(Addressable::URI.unencode_component('%E2%84%A2', String, '™')).to eq(
+      '%E2%84%A2'
+    )
+  end
+
+  it "should keep the original hex digits of a character in leave_encoded" do
+    expect(Addressable::URI.unencode_component('%e2%84%a2', String, '™')).to eq(
+      '%e2%84%a2'
+    )
+  end
+
+  it "should unencode multibyte characters not in leave_encoded" do
+    expect(Addressable::URI.unencode_component(
+      '/wiki/%C2%B3/%26', String, '³'
+    )).to eq('/wiki/%C2%B3/&')
   end
 end
 
