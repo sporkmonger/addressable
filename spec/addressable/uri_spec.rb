@@ -21,6 +21,7 @@ require "addressable/uri"
 require "uri"
 require "ipaddr"
 require "yaml"
+require "set"
 
 if !"".respond_to?("force_encoding")
   class String
@@ -892,6 +893,12 @@ describe Addressable::URI, "when frozen" do
 
   it "should be frozen" do
     expect(@uri).to be_frozen
+  end
+
+  it "should have a string if a component changed before freezing" do
+    uri = Addressable::URI.parse("http://example.com/")
+    uri.host = "example.org"
+    expect(uri.freeze.to_s).to eq("http://example.org/")
   end
 
   it "should not be frozen after duping" do
@@ -8484,6 +8491,33 @@ describe Addressable::URI, "support serialization roundtrip" do
       YAML.load(YAML.dump(@uri))
     end
     expect(cloned_uri.normalized_scheme).to be == @uri.normalized_scheme
+  end
+
+  it "isn't serialized with its hash" do
+    marshal = Marshal.dump(@uri)
+    yaml = YAML.dump(@uri)
+    @uri.hash
+    expect(Marshal.dump(@uri)).to eq(marshal)
+    expect(YAML.dump(@uri)).to eq(yaml)
+  end
+
+  it "doesn't use a hash that an earlier version serialized" do
+    hash = @uri.hash
+    @uri.instance_variable_set(:@hash, hash + 1)
+    expect(Marshal.load(Marshal.dump(@uri)).hash).to eq(hash)
+  end
+
+  it "is found in a Set that another process serialized" do
+    # A string has a different hash in each process.
+    script = 'require "addressable/uri"; require "set"; $stdout.binmode; ' +
+      '$stdout.write(Marshal.dump(Set[Addressable::URI.parse(ARGV[0])]))'
+    dump = IO.popen(
+      [RbConfig.ruby, "-I", File.expand_path("../../lib", __dir__),
+        "-e", script, @uri.to_s],
+      "rb", &:read
+    )
+    # The include matcher would compare with == too.
+    expect(Marshal.load(dump).include?(@uri)).to be true
   end
 end
 

@@ -2439,7 +2439,9 @@ module Addressable
     #
     # @return [Integer] A hash of the URI.
     def hash
-      @hash ||= self.to_s.hash * -1
+      # This isn't cached, because Marshal and YAML would save it with the URI,
+      # and a string has a different hash in each Ruby process.
+      self.to_s.hash * -1
     end
 
     ##
@@ -2850,7 +2852,6 @@ module Addressable
     # @api private
     def remove_composite_values
       @uri_string = nil
-      @hash = nil
       @site = nil
       @normalized_site = nil
       @normalized_authority = nil
@@ -2899,7 +2900,7 @@ module Addressable
       self.normalized_path
       self.normalized_query
       self.normalized_fragment
-      self.hash
+      self.to_s
       instance_variables.each do |ivar|
         value = instance_variable_get(ivar)
         if value.kind_of?(String) && !value.frozen?
@@ -2938,7 +2939,6 @@ module Addressable
       @normalized_scheme = NONE
       @normalized_user = NONE
       @uri_string = nil
-      @hash = nil
       @userinfo = nil
       @normalized_userinfo = NONE
       @authority = nil
