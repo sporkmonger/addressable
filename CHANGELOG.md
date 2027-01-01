@@ -1,5 +1,13 @@
 # Changelog
 
+## Addressable 2.10.1 (unreleased) <a name="v2.10.1">
+
+### `Addressable::URI`
+
+- Fix `#hash` being saved with the URI by Marshal and YAML, so a `Set` or `Hash` loaded in another process didn't find an equal URI ([#750])
+
+[#750]: https://github.com/sporkmonger/addressable/pull/750
+
 ## Addressable 2.10.0 <a name="v2.10.0">
 
 ### Breaking changes
